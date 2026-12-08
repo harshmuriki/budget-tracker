@@ -20,11 +20,11 @@ Everything runs on free tiers:
 
 - **Overview:** a daily allowance for the rest of the month, income against plan, the Living and Bills budgets broken down by group, and spending by month.
 - **Budgets:** Living and Bills limits and expected income, set per month, with your recent averages as a guide.
-- **Activity:** every transaction, with search, category, date range (presets or a custom range) and sorting. A chart sums up what's in view. Every filter is in the URL, so Back and Forward work. Tap a transaction to change its category, optionally for every purchase from that merchant.
+- **Activity:** every transaction, with search, category, date range (presets or a custom range) and sorting. A chart sums up what's in view. Every filter is in the URL, so Back and Forward work. Tap a transaction to change its category, optionally for every purchase from that merchant. Pairs show as one row: rent paid through Bilt (the rent charge and the bank payment that clears it the same day) is one charge marked "paid from bank", and a charge refunded in full is struck through and marked "refunded", with the refund folded into it.
 - **Recurring:** subscriptions and bills on a calendar, with the next expected charge.
 - **Accounts:** balances, connection status and a reconnect button.
-- **Which card?:** say what you're buying and get your cards ranked best to worst, from each card's public benefits, looked up on the web every 30 days (or with **Look up perks**). Uses the OpenAI API.
-- **Invest:** positions, contributions and a value-over-time chart, rebuilt from the brokerage's transaction history.
+- **Which card?:** say what you're buying ("walmart", "Frontier flight to Denver") and get your cards ranked best to worst by the value you'd get back, points or cash, from each card's public benefits, looked up on the web every 30 days (or with **Look up perks**). Uses the OpenAI API.
+- **Invest:** what you put in, the gain, dividends, a value-over-time chart and your positions, one line per ticker even when it's held in several accounts (a stock in both a brokerage account and a Roth IRA shows once, "in 2 accounts"). Money put in counts deposits however the brokerage labels them: cash deposits (Fidelity), transfers in (Robinhood) and IRA contributions.
 - **Email:** at 80% and 100% of a budget, for large charges (default over $200), a Monday weekly summary and an optional daily digest.
 - **Sync:** every 2 hours on the server, whenever you open the app and the data is over 30 minutes old, or with the Sync button.
 
@@ -33,7 +33,7 @@ Everything runs on free tiers:
 ```
 public/            iPhone web app (plain HTML/CSS/JS, installable to the home screen)
 src/index.js       API routes, sign-in check, cron entry point (Cloudflare Worker)
-src/sync.js        Plaid /transactions/sync and investments -> D1
+src/sync.js        Plaid /transactions/sync and investments -> D1, then pairs pay-offs and refunds
 src/insights.js    overview math, budgets, recurring-charge detection, investment history
 src/email.js       budget and large-charge alerts, daily and weekly summaries (Resend)
 src/categories.js  Plaid category -> app category, budgets and groups
@@ -55,6 +55,11 @@ Transfers that are really spending do count, in the Living budget. Zelle, Venmo 
 - deposits and wires coming in
 
 A Zelle note can say what a payment is for. A roommate's share of rent ("rent" in the note) goes to **Housing**, and a share of a bill (utilities, power, internet, insurance) goes to **Bills & Utilities**. Both offset the bill in your Bills budget, not Living. When the note names a whole month that isn't the month it arrived in, the payment counts in that month: "12.01.26 - 12.31.26 Rent" paid in November offsets December's rent. Any transaction can also be moved to the month before or after with **Counts in** when you tap it.
+
+Some charges come with their own money back, and these are paired after every sync:
+
+- **Paid off at once** (Bilt rent): the rent charge and the bank payment for it land on the card the same day, for the same amount. The payment is filed as a `Transfer`, so the rent counts once, in **Housing**, instead of the two cancelling out.
+- **Refunded in full**: a credit on the same account for exactly a charge's amount, within 60 days, from the same merchant. The refund takes the charge's category so the two cancel everywhere, and Activity shows them as one struck-through charge. Partial refunds stay separate.
 
 ## Tools
 
@@ -157,7 +162,7 @@ Without your own domain, Resend only delivers to the address you signed up with.
    .\scripts\wrangler.ps1 secret put OPENAI_API_KEY
    ```
 
-Card benefits are looked up on the web: for each credit card, OpenAI searches the public pages (mostly the issuer's own) and returns earn rates, credits, fees and perks with the links it used, which the page shows under each card. The daily job re-checks a card every 30 days, and a new card gets looked up the next morning; **Look up perks** does it right away. Each lookup costs a few cents per card. If a lookup fails, the hand-kept list in `src/cards.js` is used. Asking a question uses OpenAI's Decisions API (`gpt-6-luna`), which only picks among given options: for each of your cards' bonuses it judges whether your purchase qualifies, and the app works out the value back (rate × what a point is worth) and sorts. An answer takes well under a second and costs a fraction of a cent. It sends those perks and what you typed, never balances or transactions (only how past purchases at a merchant you named were categorized). Card-linked offers such as Amex Offers need your bank login, so they're not included. `OPENAI_MODEL` sets the model for the perk lookups (a GPT-6 model; default `gpt-6-luna`).
+Card benefits are looked up on the web: for each credit card, OpenAI searches the public pages (mostly the issuer's own) and returns earn rates, credits, fees and perks with the links it used, which the page shows under each card. The daily job re-checks a card every 30 days, and a new card gets looked up the next morning; **Look up perks** does it right away. Each lookup costs a few cents per card. If a lookup fails, the hand-kept list in `src/cards.js` is used. Bonuses that only apply on certain days, need an optional setting or rotate are listed as perks, not counted as earn rates. Asking a question uses OpenAI's Decisions API (`gpt-6-luna`), which only picks among given options: for each of your cards' bonuses it judges whether your purchase qualifies, and the app works out the value back (rate × what a point is worth) and sorts. An answer takes well under a second and costs a fraction of a cent. It sends those perks and what you typed, never balances or transactions (only how past purchases at a merchant you named were categorized). Card-linked offers such as Amex Offers need your bank login, so they're not included. `OPENAI_MODEL` sets the model for the perk lookups (a GPT-6 model; default `gpt-6-luna`).
 
 ### On your iPhone
 
@@ -168,6 +173,7 @@ Open your workers.dev URL in **Safari**, tap **Share**, then **Add to Home Scree
 - The Trial plan allows **10 connections in total, and deleting one does not free a slot**. Don't unlink and relink for no reason. If a bank asks you to log in again, use **Reconnect** on the Accounts tab: that fixes the existing connection without using a new slot.
 - Adding a new bank from the iPhone home-screen app may fail, because big banks open a login popup. Add new accounts from a computer browser.
 - Some brokerages (Fidelity, for one) send no current holdings. Budget then rebuilds positions from the last 24 months of investment transactions and prices them with daily closes.
+- A brokerage on a banking connection (Robinhood) needs your OK for investment data: tap **Allow** on the Accounts tab. If its accounts showed up as cards or bank accounts before that, **Hide** them rather than removing the connection.
 
 ## Security
 
