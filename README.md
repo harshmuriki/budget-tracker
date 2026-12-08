@@ -1,8 +1,8 @@
-# Margin
+# Budget
 
 A free personal spending and budgeting app, similar to Rocket Money. It syncs your cards and accounts through Plaid, tracks spending against a monthly Living and Bills budget, finds subscriptions and bills, follows your investments, and emails you alerts and summaries. You open it on your iPhone as a home-screen app, or in any browser.
 
-![Margin's overview: a month of spending against the month before, income against the budgets, bills coming up and net worth](docs/overview.png)
+![Budget's overview: a month of spending against the month before, income against the budgets, bills coming up and net worth](docs/overview.png)
 
 <sub>Screenshot with made-up demo data.</sub>
 
@@ -118,9 +118,9 @@ With these set, the app checks the Access sign-in on every request and stops ask
 
 ### Or sign in with Pocket ID
 
-If you run [Pocket ID](https://pocket-id.org) (or another OpenID Connect provider), Margin can use it instead of the password:
+If you run [Pocket ID](https://pocket-id.org) (or another OpenID Connect provider), Budget can use it instead of the password:
 
-1. In Pocket ID, add an OIDC client for Margin with the callback URL `https://<your app>/auth/callback` (add `http://127.0.0.1:8787/auth/callback` too for local dev). Restrict it to your user group if you like.
+1. In Pocket ID, add an OIDC client for Budget with the callback URL `https://<your app>/auth/callback` (add `http://127.0.0.1:8787/auth/callback` too for local dev). Restrict it to your user group if you like.
 2. Set the secrets (locally, put them in `.dev.vars`):
    ```powershell
    .\scripts\wrangler.ps1 secret put OIDC_ISSUER          # e.g. https://id.example.com
@@ -152,7 +152,7 @@ Open your workers.dev URL in **Safari**, tap **Share**, then **Add to Home Scree
 
 - The Trial plan allows **10 connections in total, and deleting one does not free a slot**. Don't unlink and relink for no reason. If a bank asks you to log in again, use **Reconnect** on the Accounts tab: that fixes the existing connection without using a new slot.
 - Adding a new bank from the iPhone home-screen app may fail, because big banks open a login popup. Add new accounts from a computer browser.
-- Some brokerages (Fidelity, for one) send no current holdings. Margin then rebuilds positions from the last 24 months of investment transactions and prices them with daily closes.
+- Some brokerages (Fidelity, for one) send no current holdings. Budget then rebuilds positions from the last 24 months of investment transactions and prices them with daily closes.
 
 ## Security
 

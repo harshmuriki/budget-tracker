@@ -33,7 +33,7 @@ def call(base, path, pw, body=None):
     req = urllib.request.Request(
         base.rstrip("/") + path,
         data=json.dumps(body or {}).encode(),
-        headers={"Authorization": f"Bearer {pw}", "Content-Type": "application/json", "User-Agent": "margin-import/1.0"},
+        headers={"Authorization": f"Bearer {pw}", "Content-Type": "application/json", "User-Agent": "budget-import/1.0"},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=120) as r:

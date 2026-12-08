@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- Margin: a budget ring that isn't quite closed; the coral dot is what's left -->
+  <!-- Budget: a budget ring that isn't quite closed; the coral dot is what's left -->
   <rect width="512" height="512" rx="116" fill="#2f5bd3"/>
   <path d="M382.06 233.77 A128 128 0 1 1 278.23 129.94" fill="none" stroke="#ffffff" stroke-width="52" stroke-linecap="round"/>
   <circle cx="346.51" cy="165.49" r="22" fill="#ff8f7a"/>

@@ -10,13 +10,13 @@ export async function sendEmail(env, subject, html) {
     console.log(`[email skipped: RESEND_API_KEY/ALERT_EMAIL not set] ${subject}`);
     return { skipped: true };
   }
-  // The Margin icon goes in as an inline image (cid:), so it shows without "load images" prompts
+  // The app icon goes in as an inline image (cid:), so it shows without "load images" prompts
   const logo = await logoAttachment(env);
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      from: env.EMAIL_FROM || 'Margin <onboarding@resend.dev>',
+      from: env.EMAIL_FROM || 'Budget <onboarding@resend.dev>',
       to: [env.ALERT_EMAIL],
       subject,
       html: wrap(subject, html, Boolean(logo)),
@@ -35,18 +35,18 @@ async function logoAttachment(env) {
     const bytes = new Uint8Array(await r.arrayBuffer());
     let bin = '';
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    return { filename: 'margin.png', content: btoa(bin), content_id: 'margin-logo' };
+    return { filename: 'budget.png', content: btoa(bin), content_id: 'budget-logo' };
   } catch { return null; }
 }
 
 function wrap(title, body, withLogo = false) {
   const brand = `<table role="presentation" style="border-collapse:collapse;margin:0 0 16px"><tr>
-      ${withLogo ? '<td style="padding:0 10px 0 0;vertical-align:middle"><img src="cid:margin-logo" width="32" height="32" alt="" style="display:block;border-radius:8px"></td>' : ''}
-      <td style="vertical-align:middle;font-size:16px;font-weight:600;color:#2f5bd3">Margin</td></tr></table>`;
+      ${withLogo ? '<td style="padding:0 10px 0 0;vertical-align:middle"><img src="cid:budget-logo" width="32" height="32" alt="" style="display:block;border-radius:8px"></td>' : ''}
+      <td style="vertical-align:middle;font-size:16px;font-weight:600;color:#2f5bd3">Budget</td></tr></table>`;
   return `<div style="font-family:-apple-system,Segoe UI,sans-serif;max-width:560px;margin:auto;color:#1b1b18">
     ${brand}
     <h2 style="font-size:18px;margin:0 0 12px">${esc(title)}</h2>${body}
-    <p style="color:#8a8a80;font-size:12px;margin-top:24px">Sent by Margin, your budget app.</p></div>`;
+    <p style="color:#8a8a80;font-size:12px;margin-top:24px">Sent by your Budget app.</p></div>`;
 }
 
 const row = (l, r, color = '#1b1b18') =>

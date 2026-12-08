@@ -108,7 +108,7 @@ const allowedEmails = (env) => (env.ALLOWED_EMAILS || '').split(',').map((e) => 
 /** The signed-in email from the session cookie, or null. */
 export async function sessionUser(req, env) {
   if (!oidcEnabled(env)) return null;
-  const s = await unseal(env, readCookie(req, cookieName(new URL(req.url), 'margin_session')));
+  const s = await unseal(env, readCookie(req, cookieName(new URL(req.url), 'budget_session')));
   // re-check the allowlist so removing an email locks it out without rotating SESSION_SECRET
   return s && allowedEmails(env).includes(s.email) ? s.email : null;
 }
@@ -119,8 +119,8 @@ const safeNext = (v) => (/^#\/[\w\-/?=&%.]*$/.test(v || '') ? v : '#/');
 function page(status, title, text) {
   const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   return new Response(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} · Margin</title><style>body{font-family:-apple-system,Segoe UI,sans-serif;max-width:420px;margin:15vh auto;padding:0 24px;color:#1b1b18}
-a{color:#2f5bd3}</style></head><body><h1 style="font-size:20px;font-weight:600">${esc(title)}</h1><p>${esc(text)}</p><p><a href="/">Back to Margin</a></p></body></html>`,
+<title>${esc(title)} · Budget</title><style>body{font-family:-apple-system,Segoe UI,sans-serif;max-width:420px;margin:15vh auto;padding:0 24px;color:#1b1b18}
+a{color:#2f5bd3}</style></head><body><h1 style="font-size:20px;font-weight:600">${esc(title)}</h1><p>${esc(text)}</p><p><a href="/">Back to Budget</a></p></body></html>`,
   { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 
@@ -142,13 +142,13 @@ export async function handleAuth(req, env, url) {
       response_type: 'code', client_id: env.OIDC_CLIENT_ID, redirect_uri: redirectUri, scope: 'openid email profile',
       state: flow.state, nonce: flow.nonce, code_challenge: challenge, code_challenge_method: 'S256',
     });
-    return new Response(null, { status: 302, headers: { Location: to.toString(), 'Set-Cookie': setCookie(url, 'margin_oidc', await seal(env, flow), FLOW_MINUTES * 60), 'Cache-Control': 'no-store' } });
+    return new Response(null, { status: 302, headers: { Location: to.toString(), 'Set-Cookie': setCookie(url, 'budget_oidc', await seal(env, flow), FLOW_MINUTES * 60), 'Cache-Control': 'no-store' } });
   }
 
   if (url.pathname === '/auth/callback' && req.method === 'GET') {
-    const flow = await unseal(env, readCookie(req, cookieName(url, 'margin_oidc')));
+    const flow = await unseal(env, readCookie(req, cookieName(url, 'budget_oidc')));
     if (url.searchParams.get('error')) return page(400, 'Sign-in was cancelled', url.searchParams.get('error_description') || url.searchParams.get('error'));
-    if (!flow || flow.state !== url.searchParams.get('state')) return page(400, 'Sign-in expired', 'Start again from Margin; the sign-in has to finish within 10 minutes in the same browser.');
+    if (!flow || flow.state !== url.searchParams.get('state')) return page(400, 'Sign-in expired', 'Start again from Budget; the sign-in has to finish within 10 minutes in the same browser.');
     try {
       const doc = await provider(env);
       const r = await fetch(doc.token_endpoint, {
@@ -161,12 +161,12 @@ export async function handleAuth(req, env, url) {
       const claims = await verifyIdToken(env, doc, tokens.id_token, flow.nonce);
       const email = String(claims.email || '').toLowerCase();
       if (!email || !allowedEmails(env).includes(email)) {
-        return page(403, 'Not allowed', `${email || 'This Pocket ID account'} isn't on Margin's list of allowed emails (ALLOWED_EMAILS).`);
+        return page(403, 'Not allowed', `${email || 'This Pocket ID account'} isn't on Budget's list of allowed emails (ALLOWED_EMAILS).`);
       }
       const session = await seal(env, { email, exp: Date.now() + SESSION_DAYS * 864e5 });
       const headers = new Headers({ Location: `/${flow.next}`, 'Cache-Control': 'no-store' });
-      headers.append('Set-Cookie', setCookie(url, 'margin_session', session, SESSION_DAYS * 86400));
-      headers.append('Set-Cookie', setCookie(url, 'margin_oidc', '', 0));
+      headers.append('Set-Cookie', setCookie(url, 'budget_session', session, SESSION_DAYS * 86400));
+      headers.append('Set-Cookie', setCookie(url, 'budget_oidc', '', 0));
       return new Response(null, { status: 302, headers });
     } catch (e) {
       console.error('oidc callback', e);
@@ -176,7 +176,7 @@ export async function handleAuth(req, env, url) {
 
   // POST only, so another site can't sign you out with a link or an image
   if (url.pathname === '/auth/logout' && req.method === 'POST') {
-    return new Response(JSON.stringify({ ok: true }), { headers: { 'Content-Type': 'application/json', 'Set-Cookie': setCookie(url, 'margin_session', '', 0) } });
+    return new Response(JSON.stringify({ ok: true }), { headers: { 'Content-Type': 'application/json', 'Set-Cookie': setCookie(url, 'budget_session', '', 0) } });
   }
   return page(404, 'Not found', 'There is no page here.');
 }

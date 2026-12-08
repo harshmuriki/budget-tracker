@@ -532,13 +532,13 @@ function renderLogin(mode) {
     try { signedOut = sessionStorage.getItem('signed-out') === '1'; } catch { /* no storage */ }
     if (!signedOut) { location.replace(signIn); return; }
     $app.innerHTML = `<div class="login"><div class="card">
-      <div class="brand"><span class="mark" aria-hidden="true"></span>Margin</div>
+      <div class="brand"><span class="mark" aria-hidden="true"></span>Budget</div>
       <a class="btn full" href="${signIn}">Sign in with Pocket ID</a></div></div>`;
     $app.querySelector('a.btn').onclick = () => { try { sessionStorage.removeItem('signed-out'); } catch { /* no storage */ } };
     return;
   }
   $app.innerHTML = `<div class="login"><form class="card" id="login">
-    <div class="brand"><span class="mark" aria-hidden="true"></span>Margin</div>
+    <div class="brand"><span class="mark" aria-hidden="true"></span>Budget</div>
     <label for="pw">Password</label>
     <input id="pw" type="password" autocomplete="current-password" required>
     <button class="btn full" style="margin-top:16px">Open</button>
