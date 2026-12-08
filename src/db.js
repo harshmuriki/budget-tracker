@@ -163,16 +163,22 @@ export async function ensureSchema(db) {
     }
     if (stmts.length) await batchChunks(db, stmts);
   }
-  // Once: gas, parking, tolls, car service and car insurance move into the Car category.
+  // Once: gas, parking, tolls and car service move into the Car category.
   // Only rows that would now be Car move; categories you picked yourself stay as they are.
   const car = await db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('carCategory', '1')").run();
   if (car.meta.changes) {
     const rules = await all(db, 'SELECT pattern, category FROM rules');
     const rows = await all(db, `SELECT id, name, merchant, plaid_category, plaid_detailed FROM transactions
-      WHERE user_category=0 AND (plaid_category='TRANSPORTATION' OR plaid_detailed IN ('GENERAL_SERVICES_AUTOMOTIVE', 'GENERAL_SERVICES_INSURANCE'))`);
+      WHERE user_category=0 AND (plaid_category='TRANSPORTATION' OR plaid_detailed='GENERAL_SERVICES_AUTOMOTIVE')`);
     const moves = rows.filter((r) => categorize({ name: r.name, merchant: r.merchant,
       personal_finance_category: { primary: r.plaid_category, detailed: r.plaid_detailed } }, rules) === 'Car');
     if (moves.length) await batchChunks(db, moves.map((r) => db.prepare("UPDATE transactions SET category='Car' WHERE id=?").bind(r.id)));
+  }
+  // Once: car insurance moved into Car by the first version of that pass goes back to Bills & Utilities
+  const insurance = await db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('carInsuranceBills', '1')").run();
+  if (insurance.meta.changes) {
+    await db.prepare(`UPDATE transactions SET category='Bills & Utilities'
+      WHERE category='Car' AND user_category=0 AND plaid_detailed='GENERAL_SERVICES_INSURANCE'`).run();
   }
   ready = true;
 }

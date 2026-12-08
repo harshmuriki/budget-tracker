@@ -52,7 +52,7 @@ Verify changes by running the app and hitting the API / UI; there are no automat
 ## Domain rules that span files
 
 - Amounts follow Plaid: **positive = money out**, negative = money in.
-- `Car` (its own group in Living) takes Plaid's gas, parking, tolls and automotive services, plus insurance whose name is a car insurer (`CAR_INSURANCE_RE`); rides/transit stay `Transport`, car loans `Loans`.
+- `Car` (its own group in Living) takes Plaid's gas, parking, tolls and automotive services; insurance (car included) stays `Bills & Utilities`, rides/transit `Transport`, car loans `Loans`.
 - Spending excludes `NON_SPEND` (`Income`, `Transfer`). Card payments, own-account moves, brokerage transfers and incoming deposits/wires stay `Transfer`. Zelle/Venmo (both directions) go to `Zelle & Venmo` and count in Living; cash withdrawals and outgoing wires go to `Other`.
 - Zelle memos mentioning rent → `Housing`, bills (utilities/power/internet/insurance) → `Bills & Utilities`, so roommates' shares offset Bills, not Living.
 - Budget month is `COALESCE(t.budget_date, t.date)` (`COUNT_DATE`) — always use it for budget/spending totals, not `t.date`. `budget_date` is set from memos naming another month or by the user's "Counts in" choice.
