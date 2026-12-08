@@ -26,7 +26,7 @@ TIMEZONE = "America/New_York"
 #   RESEND_API_KEY                 - from resend.com (free) for email alerts
 #   ALERT_EMAIL                    - where alerts and summaries go
 #   OPENAI_API_KEY                 - optional: from platform.openai.com, for Which card? (paid per use);
-#                                    OPENAI_MODEL picks the model (default gpt-5-mini)
+#                                    OPENAI_MODEL picks the perk-lookup model (GPT-6 only; default gpt-6-luna)
 #   ACCESS_TEAM_DOMAIN, ACCESS_AUD - optional: Cloudflare Access in front of the app, so its sign-in
 #                                    replaces the app password (from the Worker's Access settings:
 #                                    <team>.cloudflareaccess.com and the application's AUD tag)

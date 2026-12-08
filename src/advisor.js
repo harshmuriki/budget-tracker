@@ -1,11 +1,13 @@
-// "Which card?": ranks your cards for a purchase you describe, from the saved card perks (src/cards.js)
+// "Which card?": ranks your cards for a purchase you describe, from their perks (web lookup, else src/cards.js)
 import { all } from './db.js';
 import { matchCard, cardJson } from './cards.js';
 import { savedPerks } from './research.js';
-import { CATEGORIES } from './categories.js';
+import { CATEGORIES, NON_SPEND } from './categories.js';
 
-// OpenAI model; set OPENAI_MODEL (a [vars] entry or secret) to use another one
-const DEFAULT_MODEL = 'gpt-5-mini';
+// Ranking goes through OpenAI's Decisions API: it picks among given options and returns probabilities,
+// so the model only judges which of a card's earn rules applies; the values themselves are plain arithmetic.
+const DECISIONS_MODEL = 'gpt-6-luna';
+const SPEND_CATEGORIES = CATEGORIES.filter((c) => !NON_SPEND.includes(c));
 
 /**
  * Cards you can pay with: visible credit cards, plus checking accounts (debit cards) as the no-rewards baseline.
@@ -24,39 +26,19 @@ export async function yourCards(db) {
   });
 }
 
-const SCHEMA = {
-  type: 'object',
-  properties: {
-    category: { type: 'string', description: 'What kind of purchase this is, in a few words' },
-    ranking: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          account_id: { type: 'string' },
-          value_pct: { type: 'number', description: 'Estimated value back, as a percent of the price' },
-          value_text: { type: 'string', description: 'Short, e.g. "3% cash back" or "2x Delta miles (~2.4%)"' },
-          reason: { type: 'string', description: 'One sentence: which saved perk applies' },
-          caveats: { type: 'string', description: 'Conditions or catches, or an empty string' },
-        },
-        required: ['account_id', 'value_pct', 'value_text', 'reason', 'caveats'],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ['category', 'ranking'],
-  additionalProperties: false,
+const isCash = (c) => /cash/i.test(c.unit || '');
+const round = (n) => Math.round(n * 100) / 100;
+/** "3% cash back" or "2x Delta miles (~2.2%)" */
+function valueText(card, rate) {
+  const pct = round(rate * (card.pointCents ?? 1));
+  return isCash(card) ? `${rate}% cash back` : `${rate}x ${card.unit || 'points'} (~${pct}%)`;
+}
+// "3% on Dining" or "2x only when buying from Delta": a merchant bonus is spelled out as merchant-only
+const ruleLabel = (card, e) => {
+  const rate = `${e.rate}${isCash(card) ? '%' : 'x'}`;
+  if (e.merchants.length) return `${rate} only when buying from ${e.merchants.join(' or ')}`;
+  return `${rate} on ${e.categories.join(', ') || 'listed purchases'}`;
 };
-
-const INSTRUCTIONS = `You help one person choose which of their own cards to pay with. They describe a purchase; you rank every card below from best to worst for it.
-
-Use only the saved perks given for each card (looked up from public sources). Don't add benefits from memory; if a card has no saved perks, treat it as earning nothing and say so in its caveats.
-Compare cards by effective value: rate × pointCents gives cents back per dollar, so value_pct = rate × pointCents. Prefer the specific bonus that applies (merchant first, then category), else the card's base rate.
-Exclusions are binding: if a bonus's note excludes this kind of store or merchant (for example grocery bonuses that exclude superstores, warehouse clubs or discount stores such as Walmart, Target or Costco), that bonus does not apply and the card earns its base rate. Never rank a card on a bonus you have to hope applies; give the rate you're confident of and mention the possible bonus in caveats.
-Account for other conditions that change the answer: purchases made abroad or in a foreign currency (foreign fees), minimums, caps, and cards that a merchant may not accept.
-Debit or checking accounts earn nothing unless saved perks say otherwise.
-The app's spending categories are: ${CATEGORIES.join(', ')}. When the person's own past transactions at a merchant are given, trust that category over your guess.
-Include every card exactly once, by its account_id. Keep reason to one plain sentence and caveats short.`;
 
 /** Rank your cards for a purchase described in plain words. */
 export async function rankCards(env, purchase) {
@@ -75,59 +57,81 @@ export async function rankCards(env, purchase) {
       WHERE merchant LIKE ? AND category NOT IN ('Income', 'Transfer') GROUP BY merchant, category ORDER BY n DESC LIMIT 3`, `%${w}%`);
     history.push(...rows);
   }
-
-  // Stable part first (instructions + your cards): OpenAI reuses a repeated prompt start from its cache
-  const cardText = JSON.stringify(cards.map((c) => ({
-    account_id: c.account_id, name: c.official_name || c.name, kind: c.type === 'credit' ? 'credit card' : 'debit card',
-    saved_perks: c.card,
-  })), null, 1);
   const hint = history.length
     ? `\n\nTheir past transactions that may be this merchant:\n${history.map((h) => `- ${h.merchant}: ${h.category} (${h.n}×)`).join('\n')}`
     : '';
 
-  const model = env.OPENAI_MODEL || DEFAULT_MODEL;
-  const res = await fetch('https://api.openai.com/v1/chat/completions', {
+  // One yes/no question per bonus rule: does this purchase qualify? Asked separately, so a rule is judged on its own
+  // terms (its exclusions included) instead of against the card's other rules.
+  // An "Other"-only rule with no merchant isn't a real bonus category: it's the base rate restated or a conditional
+  // "everyday purchases" bonus (a day of the month, an optional setting). Older lookups saved those as rates; skip them.
+  for (const c of cards) if (c.card?.earn) c.card = { ...c.card, earn: c.card.earn.filter((e) => e.merchants?.length || e.categories?.some((x) => x !== 'Other')) };
+  const ruleQ = [];
+  cards.forEach((c, ci) => (c.card?.earn || []).forEach((e, k) => ruleQ.push({ ci, k, name: `c${ci}r${k}` })));
+  const questions = [
+    { type: 'choice', name: 'category', instructions: 'Which spending category is this purchase?',
+      choices: SPEND_CATEGORIES.map((c) => ({ value: c })) },
+    ...ruleQ.map(({ ci, k, name }) => {
+      const c = cards[ci]; const e = c.card.earn[k];
+      return { type: 'predicate', name,
+        instructions: `Does this purchase earn this ${c.card.name || c.name} bonus: "${ruleLabel(c.card, e)}. ${e.note}"? Answer no if the description excludes this kind of store or merchant, or if the bonus is for a named company or booking site and the purchase is from a different one (another airline, hotel or store does not count). Also answer no if the bonus only applies on certain days, needs an optional rewards setting or enrollment, or is a rotating or limited-time offer.` };
+    }),
+  ];
+
+  const res = await fetch('https://api.openai.com/v1/decisions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      model,
-      max_completion_tokens: 8000,
-      // Reasoning models think less (much faster answers); other models don't take this setting
-      ...(/^(gpt-5|o\d)/.test(model) ? { reasoning_effort: 'low' } : {}),
-      response_format: { type: 'json_schema', json_schema: { name: 'card_ranking', strict: true, schema: SCHEMA } },
-      messages: [
-        { role: 'system', content: `${INSTRUCTIONS}\n\nTheir cards:\n${cardText}` },
-        { role: 'user', content: `What I'm buying: ${purchase}${hint}` },
+      model: DECISIONS_MODEL,
+      prompt_cache_key: 'which-card',
+      input: [
+        { role: 'developer', content: [{ type: 'input_text', text: 'A person is about to pay for the purchase below in the US with one of their cards. Each question asks which earn rate one card gives; card networks decide by how the merchant is coded (a superstore is not a grocery store, a warehouse club is not a grocery store).' }] },
+        { role: 'user', content: [{ type: 'input_text', text: `What I'm buying: ${purchase}${hint}` }] },
       ],
+      questions,
     }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    console.error('openai', res.status, data.error?.message);
+    console.error('openai decisions', res.status, JSON.stringify(data.error || data).slice(0, 500));
     throw new Error(res.status === 401 ? 'OpenAI rejected the API key' : res.status === 429 ? 'OpenAI is busy or out of credit. Try again later.' : 'Could not reach OpenAI. Try again.');
   }
   console.log('which-card usage', JSON.stringify(data.usage));
+  const answers = Object.fromEntries((data.answers || []).map((a) => [a.name, a]));
 
-  const msg = data.choices?.[0]?.message;
-  if (msg?.refusal) throw new Error('Could not rank cards for that. Try describing it differently.');
-  let out;
-  try { out = JSON.parse(msg?.content); } catch { throw new Error('Could not read the answer. Try again.'); }
+  const category = answers.category?.type === 'choice' ? answers.category.choice : null;
+  const ranking = cards.map((c) => {
+    const base = { account_id: c.account_id, name: c.name, mask: c.mask, matched: !!c.card, issuer: c.card?.issuer || null };
+    if (!c.card) {
+      return { ...base, value_pct: 0, value_text: c.type === 'credit' ? 'No perks yet' : 'No rewards', reason: c.type === 'credit' ? 'No perks looked up for this card yet.' : 'Debit card: no rewards.', caveats: '' };
+    }
+    const baseRate = c.card.base ?? 1;
+    const ci = cards.indexOf(c);
+    // Each rule's chance of applying; the best rule above even odds wins, else the base rate
+    const odds = c.card.earn.map((e, k) => ({ e, a: answers[`c${ci}r${k}`] }))
+      .map(({ e, a }) => ({ e, p: a?.type === 'predicate' ? a.probability : null, refused: a?.type === 'refusal' }));
+    // A category bonus also counts when the purchase's category matches it and the rule check leans that way (30%+)
+    const applies = (o) => o.p != null && (o.p >= 0.5 || (o.p >= 0.3 && !o.e.merchants.length && o.e.categories.includes(category)));
+    const pick = odds.filter((o) => applies(o) && o.e.rate > baseRate).sort((x, y) => y.e.rate - x.e.rate)[0]?.e || null;
+    const rate = pick ? pick.rate : baseRate;
+    const caveats = [];
+    if (odds.some((o) => o.refused)) caveats.push('Some of this card’s bonuses couldn’t be judged, so they’re left out.');
+    const pickP = odds.find((o) => o.e === pick)?.p;
+    if (pick && pickP < 0.7) caveats.push('Not certain this bonus applies; it depends on how the store is coded.');
+    // A better bonus that's a near miss: worth knowing
+    const maybe = odds.filter((o) => o.p != null && o.p >= 0.3 && !applies(o) && o.e.rate > rate).sort((x, y) => y.e.rate - x.e.rate)[0]?.e;
+    if (maybe) caveats.push(`Could earn ${ruleLabel(c.card, maybe)} if the store codes that way.`);
+    if (c.card.foreignFee) caveats.push('Charges foreign transaction fees abroad.');
+    return {
+      ...base,
+      value_pct: round(rate * (c.card.pointCents ?? 1)),
+      value_text: valueText(c.card, rate),
+      reason: pick ? `${ruleLabel(c.card, pick)}: ${pick.note}` : `No bonus applies, so the base rate: ${baseRate}${isCash(c.card) ? '%' : 'x'} on everything else.`,
+      caveats: caveats.join(' '),
+    };
+  });
+  ranking.sort((x, y) => y.value_pct - x.value_pct);
 
-  // Keep only your cards, each once, best first; any card left out goes at the bottom
-  const byId = new Map(cards.map((c) => [c.account_id, c]));
-  const seen = new Set();
-  const ranking = [];
-  for (const r of out.ranking || []) {
-    const c = byId.get(r.account_id);
-    if (!c || seen.has(r.account_id)) continue;
-    seen.add(r.account_id);
-    ranking.push({ ...r, name: c.name, mask: c.mask, matched: !!c.card, issuer: c.card?.issuer || null });
-  }
-  // (the model's order stands: it already weighs caveats such as a merchant not taking Amex)
-  for (const c of cards) {
-    if (!seen.has(c.account_id)) ranking.push({ account_id: c.account_id, name: c.name, mask: c.mask, matched: !!c.card,
-      value_pct: 0, value_text: '—', reason: 'Not ranked.', caveats: '' });
-  }
   const updated = cards.map((c) => c.card?.updated).filter(Boolean).sort().pop() || null;
-  return { purchase, category: out.category, ranking, updated };
+  return { purchase, category: category ? `${category} · ${purchase}` : purchase, ranking, updated };
 }

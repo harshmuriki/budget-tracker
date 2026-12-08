@@ -14,7 +14,7 @@ Everything runs on free tiers:
 | App, database, scheduled sync | Cloudflare Workers + D1 | 100k requests/day, 5 GB database |
 | Sign-in | Cloudflare Access (Zero Trust Free) | 50 users |
 | Email | Resend | 3,000 emails/month |
-| Which card? (optional) | OpenAI API | Not free: well under a cent per question |
+| Which card? (optional) | OpenAI API | Not free: a fraction of a cent per question, a few cents per card lookup |
 
 ## What it does
 
@@ -40,7 +40,7 @@ src/categories.js  Plaid category -> app category, budgets and groups
 src/names.js       cleaning up raw bank descriptions
 src/research.js    looks up each card's public benefits on the web (OpenAI web search)
 src/cards.js       hand-kept card perks, the fallback when a lookup fails
-src/advisor.js     Which card?: ranks your cards for a purchase with an OpenAI model
+src/advisor.js     Which card?: ranks your cards for a purchase (OpenAI Decisions API)
 scripts/           import_items.py (reuse existing Plaid connections), wrangler.ps1, make-icons.ps1
 plaid-test/        the original card-link test (local only)
 ```
@@ -157,7 +157,7 @@ Without your own domain, Resend only delivers to the address you signed up with.
    .\scripts\wrangler.ps1 secret put OPENAI_API_KEY
    ```
 
-Card benefits are looked up on the web: for each credit card, OpenAI searches the public pages (mostly the issuer's own) and returns earn rates, credits, fees and perks with the links it used, which the page shows under each card. The daily job re-checks a card every 30 days, and a new card gets looked up the next morning; **Look up perks** does it right away. Each lookup costs a few cents per card. If a lookup fails, the hand-kept list in `src/cards.js` is used. A question sends those perks and what you typed to OpenAI, never balances or transactions (only how past purchases at a merchant you named were categorized). Card-linked offers such as Amex Offers need your bank login, so they're not included. To use another model, set `OPENAI_MODEL` (default `gpt-5-mini`).
+Card benefits are looked up on the web: for each credit card, OpenAI searches the public pages (mostly the issuer's own) and returns earn rates, credits, fees and perks with the links it used, which the page shows under each card. The daily job re-checks a card every 30 days, and a new card gets looked up the next morning; **Look up perks** does it right away. Each lookup costs a few cents per card. If a lookup fails, the hand-kept list in `src/cards.js` is used. Asking a question uses OpenAI's Decisions API (`gpt-6-luna`), which only picks among given options: for each of your cards' bonuses it judges whether your purchase qualifies, and the app works out the value back (rate × what a point is worth) and sorts. An answer takes well under a second and costs a fraction of a cent. It sends those perks and what you typed, never balances or transactions (only how past purchases at a merchant you named were categorized). Card-linked offers such as Amex Offers need your bank login, so they're not included. `OPENAI_MODEL` sets the model for the perk lookups (a GPT-6 model; default `gpt-6-luna`).
 
 ### On your iPhone
 
