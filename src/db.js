@@ -14,6 +14,8 @@ const SCHEMA = [
     pending_id TEXT, logo TEXT, user_category INTEGER DEFAULT 0, created_at TEXT)`,
   `CREATE INDEX IF NOT EXISTS tx_date ON transactions(date)`,
   `CREATE INDEX IF NOT EXISTS tx_account ON transactions(account_id)`,
+  // For pairing (src/sync.js pairTransactions): one account's rows in a date window
+  `CREATE INDEX IF NOT EXISTS tx_account_date ON transactions(account_id, date)`,
   `CREATE TABLE IF NOT EXISTS holdings (
     account_id TEXT, security_id TEXT, symbol TEXT, name TEXT, quantity REAL, value REAL,
     PRIMARY KEY (account_id, security_id))`,
@@ -76,6 +78,10 @@ const MIGRATIONS = [
   // On a bank account's money out that pays one of your cards: the id of the payment it shows up as on the card.
   // It's then a Transfer, even when the bank's description looks like spending ("BILT CARD HOUSING").
   'ALTER TABLE transactions ADD COLUMN funds TEXT',
+  // Who already claimed a charge, looked up by index during pairing (here, after the columns exist)
+  'CREATE INDEX IF NOT EXISTS tx_paid_for ON transactions(paid_for) WHERE paid_for IS NOT NULL',
+  'CREATE INDEX IF NOT EXISTS tx_refund_of ON transactions(refund_of) WHERE refund_of IS NOT NULL',
+  'CREATE INDEX IF NOT EXISTS tx_funds ON transactions(funds) WHERE funds IS NOT NULL',
 ];
 
 // A color from the browser: '#rrggbb' or nothing

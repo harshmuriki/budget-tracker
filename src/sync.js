@@ -149,7 +149,8 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
     for (const r of removed) stmts.push(db.prepare('DELETE FROM transactions WHERE id=?').bind(r.transaction_id));
     stmts.push(db.prepare("UPDATE items SET cursor=?, status='ok', last_error=NULL, last_sync=? WHERE item_id=?").bind(cursor, stamp, item.item_id));
     await batchChunks(db, stmts);
-    await pairTransactions(db);
+    // pairs only change when transactions do (most syncs bring nothing new)
+    if (added.length || modified.length || removed.length) await pairTransactions(db);
     if (!hasMore) await refreshExtras(env, item);
 
     return { added: firstSync ? [] : added, hasMore, count: added.length };
@@ -167,56 +168,59 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
  * A pair: same account, opposite amounts to the cent, at most a day apart, and the money-in side says "payment".
  */
 export async function pairTransactions(db) {
+  // D1 bills every row a query reads. Each lookup below stays inside one account's date window
+  // (indexes tx_account_date, tx_date) and checks claimed links by index, so a run reads a few
+  // thousand rows instead of scanning the whole table once per transaction.
   await db.batch([
     db.prepare(`UPDATE transactions AS pay SET paid_for = (
         SELECT c.id FROM transactions c
-        WHERE c.account_id = pay.account_id AND c.id <> pay.id AND c.pending = 0 AND c.amount > 0
-          AND ROUND(c.amount, 2) = -ROUND(pay.amount, 2) AND ABS(julianday(c.date) - julianday(pay.date)) <= 1
+        WHERE c.account_id = pay.account_id AND c.date BETWEEN date(pay.date, '-1 day') AND date(pay.date, '+1 day')
+          AND c.id <> pay.id AND c.pending = 0 AND c.amount > 0 AND ROUND(c.amount, 2) = -ROUND(pay.amount, 2)
           AND c.category NOT IN ('Transfer', 'Income')
           AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.paid_for = c.id)
         ORDER BY c.date, c.id LIMIT 1)
       WHERE pay.amount < 0 AND pay.pending = 0 AND pay.paid_for IS NULL
         AND (LOWER(pay.name) LIKE '%payment%' OR LOWER(COALESCE(pay.merchant, '')) LIKE '%payment%')`),
     // the charge went away (Plaid removed it): show the payment again
-    db.prepare('UPDATE transactions SET paid_for = NULL WHERE paid_for IS NOT NULL AND paid_for NOT IN (SELECT id FROM transactions)'),
+    db.prepare('UPDATE transactions SET paid_for = NULL WHERE paid_for IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transactions c WHERE c.id = transactions.paid_for)'),
     // a re-synced payment gets its category from Plaid again; keep it a Transfer unless you picked one
     db.prepare("UPDATE transactions SET category = 'Transfer' WHERE paid_for IS NOT NULL AND user_category = 0 AND category <> 'Transfer'"),
 
-    // Refunds: money back on the same account for exactly a charge's amount, 0-60 days after it, from the same
-    // place (same bank description, or the same merchant: "AMEX UBER ONE CREDIT" is Uber). Each refund takes the
-    // latest charge before it that no other refund has taken.
-    db.prepare(`UPDATE transactions AS r SET refund_of = (
-        SELECT c.id FROM transactions c
-        WHERE c.account_id = r.account_id AND c.id <> r.id AND c.pending = 0 AND c.amount > 0
-          AND ROUND(c.amount, 2) = -ROUND(r.amount, 2)
-          AND c.date <= r.date AND julianday(r.date) - julianday(c.date) <= 60
-          AND (LOWER(c.name) = LOWER(r.name) OR LOWER(c.merchant) = LOWER(r.merchant))
-          AND c.category NOT IN ('Transfer', 'Income') AND c.refund_of IS NULL
-          AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.refund_of = c.id OR o.paid_for = c.id)
-        ORDER BY c.date DESC, c.id LIMIT 1)
-      WHERE r.amount < 0 AND r.pending = 0 AND r.refund_of IS NULL AND r.paid_for IS NULL
-        AND r.category NOT IN ('Transfer', 'Income')`),
-    // two refunds can't share a charge: keep the first link
-    db.prepare(`UPDATE transactions SET refund_of = NULL WHERE refund_of IS NOT NULL AND EXISTS (
-        SELECT 1 FROM transactions o WHERE o.refund_of = transactions.refund_of AND o.rowid < transactions.rowid)`),
-    db.prepare('UPDATE transactions SET refund_of = NULL WHERE refund_of IS NOT NULL AND refund_of NOT IN (SELECT id FROM transactions)'),
     // Card payments from your bank: money out of a bank account for exactly a payment one of your cards received
     // (a Transfer), at most 3 days apart. Both sides are then Transfers, so the bank side ("BILT CARD HOUSING")
     // doesn't count as spending on top of the charges it paid for. Each card payment takes one bank row.
     db.prepare(`UPDATE transactions AS b SET funds = (
         SELECT c.id FROM transactions c JOIN accounts ca ON ca.account_id = c.account_id
-        WHERE ca.type = 'credit' AND c.account_id <> b.account_id AND c.pending = 0 AND c.amount < 0
-          AND c.category = 'Transfer' AND c.refund_of IS NULL
-          AND ROUND(c.amount, 2) = -ROUND(b.amount, 2) AND ABS(julianday(c.date) - julianday(b.date)) <= 3
+        WHERE c.date BETWEEN date(b.date, '-3 day') AND date(b.date, '+3 day')
+          AND ca.type = 'credit' AND c.account_id <> b.account_id AND c.pending = 0 AND c.amount < 0
+          AND c.category = 'Transfer' AND c.refund_of IS NULL AND ROUND(c.amount, 2) = -ROUND(b.amount, 2)
           AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.funds = c.id)
         ORDER BY c.date, c.id LIMIT 1)
       WHERE b.amount > 0 AND b.pending = 0 AND b.funds IS NULL
         AND b.account_id IN (SELECT account_id FROM accounts WHERE type = 'depository')`),
     db.prepare(`UPDATE transactions SET funds = NULL WHERE funds IS NOT NULL AND EXISTS (
         SELECT 1 FROM transactions o WHERE o.funds = transactions.funds AND o.rowid < transactions.rowid)`),
-    db.prepare('UPDATE transactions SET funds = NULL WHERE funds IS NOT NULL AND funds NOT IN (SELECT id FROM transactions)'),
+    db.prepare('UPDATE transactions SET funds = NULL WHERE funds IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transactions c WHERE c.id = transactions.funds)'),
     db.prepare("UPDATE transactions SET category = 'Transfer' WHERE funds IS NOT NULL AND user_category = 0 AND category <> 'Transfer'"),
 
+    // Refunds: money back on the same account for exactly a charge's amount, 0-60 days after it, from the same
+    // place (same bank description, or the same merchant: "AMEX UBER ONE CREDIT" is Uber). Each refund takes the
+    // latest charge before it that no other refund has taken.
+    db.prepare(`UPDATE transactions AS r SET refund_of = (
+        SELECT c.id FROM transactions c
+        WHERE c.account_id = r.account_id AND c.date BETWEEN date(r.date, '-60 day') AND r.date
+          AND c.id <> r.id AND c.pending = 0 AND c.amount > 0 AND ROUND(c.amount, 2) = -ROUND(r.amount, 2)
+          AND (LOWER(c.name) = LOWER(r.name) OR LOWER(c.merchant) = LOWER(r.merchant))
+          AND c.category NOT IN ('Transfer', 'Income') AND c.refund_of IS NULL
+          AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.refund_of = c.id)
+          AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.paid_for = c.id)
+        ORDER BY c.date DESC, c.id LIMIT 1)
+      WHERE r.amount < 0 AND r.pending = 0 AND r.refund_of IS NULL AND r.paid_for IS NULL
+        AND r.category NOT IN ('Transfer', 'Income')`),
+    // two refunds can't share a charge: keep the first link
+    db.prepare(`UPDATE transactions SET refund_of = NULL WHERE refund_of IS NOT NULL AND EXISTS (
+        SELECT 1 FROM transactions o WHERE o.refund_of = transactions.refund_of AND o.rowid < transactions.rowid)`),
+    db.prepare('UPDATE transactions SET refund_of = NULL WHERE refund_of IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transactions c WHERE c.id = transactions.refund_of)'),
     // a refund counts against the same category as its charge, so they cancel (unless you picked one yourself)
     db.prepare(`UPDATE transactions SET category = (SELECT c.category FROM transactions c WHERE c.id = transactions.refund_of)
       WHERE refund_of IS NOT NULL AND user_category = 0
