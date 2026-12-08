@@ -5,7 +5,8 @@ import { all, nowIso } from './db.js';
 import { CATEGORIES, NON_SPEND } from './categories.js';
 import { matchCard } from './cards.js';
 
-const DEFAULT_MODEL = 'gpt-5-mini';
+// GPT-6 models only: Luna is the cheapest and supports web search. OPENAI_MODEL can name another GPT-6 model.
+const DEFAULT_MODEL = 'gpt-6-luna';
 export const STALE_DAYS = 30; // the daily job re-checks a card once its perks are this old
 
 const SPEND_CATEGORIES = CATEGORIES.filter((c) => !NON_SPEND.includes(c));
@@ -48,12 +49,13 @@ const INSTRUCTIONS = `You research the current, publicly listed benefits of one 
 Search the web. Prefer the issuer's own card page and benefit terms; use well-known review sites only to fill gaps, and the most recent information when sources disagree.
 Report every bonus earn rate with what qualifies and what doesn't, the base rate, annual fee, foreign transaction fee, and every standing perk: statement credits, partner discounts, insurance and protections, status, lounge access.
 Map each bonus to the app's categories where one fits (${SPEND_CATEGORIES.join(', ')}); bonuses tied to a merchant, airline, hotel brand or booking portal go in merchants instead.
+Earn lists only bonuses that apply every day by default. A bonus limited to certain days (e.g. the first of the month), one that needs an optional rewards setting chosen, enrolled or activated, or one that rotates by quarter goes in perks as a sentence instead.
 Skip limited-time sign-up bonuses and offers that need logging in to the bank. If you can't tell which exact product this is, set found to false.`;
 
 /** Research one account's card on the web. Returns the perks object (the catalog's shape plus sources). */
 export async function researchCard(env, account) {
   if (!env.OPENAI_API_KEY) throw new Error('Add OPENAI_API_KEY to look up card perks');
-  const model = env.OPENAI_MODEL || DEFAULT_MODEL;
+  const model = /^gpt-6/.test(env.OPENAI_MODEL || '') ? env.OPENAI_MODEL : DEFAULT_MODEL;
   const known = matchCard(account); // a hint, so the search starts from the right product
   const res = await fetch('https://api.openai.com/v1/responses', {
     method: 'POST',
@@ -63,7 +65,7 @@ export async function researchCard(env, account) {
       instructions: INSTRUCTIONS,
       input: `Card: ${account.official_name || account.name}\nBank as reported by the account link: ${account.institution || 'unknown'}\nAccount type: ${account.type}${account.subtype ? ` (${account.subtype})` : ''}${known ? `\nProbably: ${known.name} from ${known.issuer}` : ''}`,
       tools: [{ type: 'web_search' }],
-      ...(/^(gpt-5|o\d)/.test(model) ? { reasoning: { effort: 'low' } } : {}),
+      reasoning: { effort: 'low' }, // every GPT-6 model takes it; low keeps lookups quick and cheap
       text: { format: { type: 'json_schema', name: 'card_perks', strict: true, schema: SCHEMA } },
     }),
   });
@@ -83,9 +85,11 @@ export async function researchCard(env, account) {
   // Sources: bare links only (the model sometimes adds a description after the URL), no tracking parameters
   const clean = (u) => String(u).trim().split(/\s/)[0].replace(/[?&]utm_[^&#]+/g, '');
   out.sources = [...new Set([...(out.sources || []), ...cited].map(clean))].filter((u) => /^https?:\/\/\S+$/.test(u)).slice(0, 8);
-  // Drop entries that just restate the base rate ("1x on everything else")
-  out.earn = (out.earn || []).filter((e) => e.rate > 0
-    && !(e.rate === out.base && !e.merchants.length && e.categories.every((c) => c === 'Other')));
+  // An "Other"-only entry with no merchant is either the base rate restated or a conditional bonus on
+  // "everyday purchases" (a day of the month, an optional setting); the latter is kept as a perk line, not a rate
+  const vague = (e) => !e.merchants.length && e.categories.every((c) => c === 'Other');
+  out.perks = [...(out.perks || []), ...(out.earn || []).filter((e) => vague(e) && e.rate !== out.base && e.note).map((e) => e.note)];
+  out.earn = (out.earn || []).filter((e) => e.rate > 0 && !vague(e));
   return out;
 }
 
