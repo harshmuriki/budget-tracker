@@ -59,6 +59,7 @@ A Zelle note can say what a payment is for. A roommate's share of rent ("rent" i
 Some charges come with their own money back, and these are paired after every sync:
 
 - **Paid off at once** (Bilt rent): the rent charge and the bank payment for it land on the card the same day, for the same amount. The payment is filed as a `Transfer`, so the rent counts once, in **Housing**, instead of the two cancelling out.
+- **Card payments from your bank**: money out of a bank account for exactly a payment one of your cards received, within 3 days, is a `Transfer`, even when the bank's description looks like spending (Bilt's "BILT CARD HOUSING"). The charges on the card are what count.
 - **Refunded in full**: a credit on the same account for exactly a charge's amount, within 60 days, from the same merchant. The refund takes the charge's category so the two cancel everywhere, and Activity shows them as one struck-through charge. Partial refunds stay separate.
 
 ## Tools

@@ -73,6 +73,9 @@ const MIGRATIONS = [
   // On a refund: the id of the charge it gives back in full. Both keep their category (so they cancel in every
   // total); Activity shows them as one struck-through charge marked refunded.
   'ALTER TABLE transactions ADD COLUMN refund_of TEXT',
+  // On a bank account's money out that pays one of your cards: the id of the payment it shows up as on the card.
+  // It's then a Transfer, even when the bank's description looks like spending ("BILT CARD HOUSING").
+  'ALTER TABLE transactions ADD COLUMN funds TEXT',
 ];
 
 // A color from the browser: '#rrggbb' or nothing
