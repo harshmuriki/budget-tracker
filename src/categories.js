@@ -74,8 +74,10 @@ const P2P_RE = /\bzelle\b|\bvenmo\b|cash app|square cash|paypal|apple cash/i;
 const NAME_ON_DATE_RE = /^[a-z][a-z .'-]* on \d{2}\/\d{2}$/i;
 const INVEST_RE = /fidelity|fid bkg|schwab|vanguard|robinhood|e\*?trade|webull|wealthfront|betterment|coinbase|merrill|acorns/i;
 
-// The note on a Zelle payment: Zelle payment from JANE DOE for "12.01.26 - 12.31.26 Rent"
-const memoOf = (name = '') => (name.match(/ for "([^"]*)/) || [])[1] || '';
+// The note on a Zelle payment, as each bank writes it:
+//   Zelle payment from JANE DOE for "12.01.26 - 12.31.26 Rent"
+//   ZELLE FROM JANE DOE ON 11/16 REF # WFCT22WQ6DT9 ELECTRICITY   (Wells Fargo, Bank of America, Chase)
+const memoOf = (name = '') => (name.match(/ for "([^"]*)/) || name.match(/\bREF\s*#\s*\S+\s+(.+)$/i) || [])[1] || '';
 const RENT_RE = /\brent\b|\blease\b/i;
 const BILL_RE = /utilit|electric|\bpower\b|\bwater\b|internet|wi-?fi|xfinity|comcast|spectrum|verizon|t-mobile|at&t|renter|insurance/i;
 
