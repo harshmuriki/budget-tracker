@@ -5,3 +5,10 @@ APP_PASSWORD=choose-a-long-password
 # Optional, for email alerts:
 # RESEND_API_KEY=re_xxx
 # ALERT_EMAIL=you@example.com
+# Optional, sign in with Pocket ID instead of APP_PASSWORD
+# (register http://127.0.0.1:8787/auth/callback as a callback URL on the Pocket ID client):
+# OIDC_ISSUER=https://id.example.com
+# OIDC_CLIENT_ID=
+# OIDC_CLIENT_SECRET=
+# SESSION_SECRET=generate-with-openssl-rand-base64-32
+# ALLOWED_EMAILS=you@example.com

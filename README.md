@@ -95,6 +95,16 @@ Nothing is installed system-wide. [uv](https://docs.astral.sh/uv/) provides Pyth
    uv run scripts/import_items.py https://margin.<your-subdomain>.workers.dev
    ```
 
+### Use your own domain
+
+If your domain is on Cloudflare, deploy with it and Cloudflare creates the DNS record and certificate:
+
+```powershell
+.\scripts\wrangler.ps1 deploy --domain money.example.com
+```
+
+Pass the same `--domain` on every deploy (it's a no-op when nothing changed), or add it once under the Worker's **Settings**, **Domains & Routes** in the Cloudflare dashboard. Your home-screen app and sign-in don't carry over from the workers.dev URL: add the app again from the new address and sign in there.
+
 ### Keep it private with Cloudflare Access
 
 Your financial data deserves more than a password. In the Cloudflare dashboard, open the Worker, then **Settings**, **Domains & Routes**, and turn on **Cloudflare Access** for the workers.dev URL. Allow only your own email. Then copy the team domain (`<team>.cloudflareaccess.com`) and the application's AUD tag into secrets:
@@ -105,6 +115,22 @@ Your financial data deserves more than a password. In the Cloudflare dashboard, 
 ```
 
 With these set, the app checks the Access sign-in on every request and stops asking for `APP_PASSWORD`.
+
+### Or sign in with Pocket ID
+
+If you run [Pocket ID](https://pocket-id.org) (or another OpenID Connect provider), Margin can use it instead of the password:
+
+1. In Pocket ID, add an OIDC client for Margin with the callback URL `https://<your app>/auth/callback` (add `http://127.0.0.1:8787/auth/callback` too for local dev). Restrict it to your user group if you like.
+2. Set the secrets (locally, put them in `.dev.vars`):
+   ```powershell
+   .\scripts\wrangler.ps1 secret put OIDC_ISSUER          # e.g. https://id.example.com
+   .\scripts\wrangler.ps1 secret put OIDC_CLIENT_ID
+   .\scripts\wrangler.ps1 secret put OIDC_CLIENT_SECRET
+   .\scripts\wrangler.ps1 secret put SESSION_SECRET       # random, 32+ characters
+   .\scripts\wrangler.ps1 secret put ALLOWED_EMAILS       # comma-separated
+   ```
+
+Once these are set the app shows **Sign in with Pocket ID** and no longer accepts `APP_PASSWORD`. You stay signed in for 30 days per device. Removing an email from `ALLOWED_EMAILS` locks it out right away; changing `SESSION_SECRET` signs everyone out.
 
 ### Email alerts
 

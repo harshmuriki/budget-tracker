@@ -212,8 +212,8 @@ async function api(path, opts = {}) {
     }
     throw e;
   }
-  if (res.status === 401) { store.set('pw', null); renderLogin(); throw new Error('Wrong password'); }
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) { store.set('pw', null); renderLogin(data.login); throw new Error('Wrong password'); }
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
 }
@@ -476,9 +476,22 @@ function closeSheet(instant = false) {
 }
 
 // ================= login =================
-function renderLogin() {
+// mode 'oidc': the server signs you in through Pocket ID; otherwise it asks for APP_PASSWORD
+function renderLogin(mode) {
   document.getElementById('tabs').hidden = true;
   document.getElementById('side').hidden = true;
+  if (mode === 'oidc') {
+    const signIn = `/auth/login?next=${encodeURIComponent(location.hash || '#/')}`;
+    // straight to Pocket ID, except right after you signed out (else it would sign you back in)
+    let signedOut = false;
+    try { signedOut = sessionStorage.getItem('signed-out') === '1'; } catch { /* no storage */ }
+    if (!signedOut) { location.replace(signIn); return; }
+    $app.innerHTML = `<div class="login"><div class="card">
+      <div class="brand"><span class="mark" aria-hidden="true"></span>Margin</div>
+      <a class="btn full" href="${signIn}">Sign in with Pocket ID</a></div></div>`;
+    $app.querySelector('a.btn').onclick = () => { try { sessionStorage.removeItem('signed-out'); } catch { /* no storage */ } };
+    return;
+  }
   $app.innerHTML = `<div class="login"><form class="card" id="login">
     <div class="brand"><span class="mark" aria-hidden="true"></span>Margin</div>
     <label for="pw">Password</label>
@@ -2278,18 +2291,24 @@ async function renderSettings() {
   document.getElementById('test-email').onclick = async () => { try { await api('/api/test-email', { method: 'POST' }); toast('Test email sent'); } catch (e) { toast(e.message); } };
   document.getElementById('weekly-now').onclick = async () => { try { await api('/api/send-summary', { method: 'POST', body: { kind: 'weekly' } }); toast('Summary sent'); } catch (e) { toast(e.message); } };
   document.getElementById('sync').onclick = () => syncNow();
-  document.getElementById('logout').onclick = () => { store.set('pw', null); renderLogin(); };
+  document.getElementById('logout').onclick = async () => {
+    await fetch('/auth/logout', { method: 'POST' }).catch(() => {}); // ends a Pocket ID session; a no-op otherwise
+    try { sessionStorage.setItem('signed-out', '1'); } catch { /* no storage */ }
+    store.set('pw', null); route();
+  };
 }
 
 // ================= router =================
 async function route() {
   if (!store.get('pw')) {
-    // Signed in through Cloudflare Access? Then the server already knows it's you: no password needed
+    // Signed in through Pocket ID or Cloudflare Access? Then the server already knows it's you: no password
+    let mode;
     try {
       const r = await fetch('/api/status', { headers: { Authorization: 'Bearer ' } });
-      if (r.ok) store.set('pw', 'cloudflare-access');
+      if (r.ok) store.set('pw', 'signed-in');
+      else mode = (await r.json().catch(() => ({}))).login;
     } catch { /* not reachable: fall through to the password screen */ }
-    if (!store.get('pw')) return renderLogin();
+    if (!store.get('pw')) return renderLogin(mode);
   }
   closeSheet(true);
   closeHub();

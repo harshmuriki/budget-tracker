@@ -4,6 +4,7 @@ import { syncAll, syncItem, getItem } from './sync.js';
 import { overview, recurring, categoryAverages, netWorth, monthlyTotals, investments, investmentHistory } from './insights.js';
 import { checkAlerts, sendSummary, sendEmail, isMondayLocal } from './email.js';
 import { CATEGORIES, NON_SPEND, BUDGET_KEYS, BUCKETS, GROUPS } from './categories.js';
+import { oidcEnabled, sessionUser, handleAuth } from './oidc.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
@@ -40,8 +41,11 @@ async function accessUser(req, env) {
   } catch { return null; }
 }
 
+// Who may call the API: a Cloudflare Access pass, else a Pocket ID session, else APP_PASSWORD.
+// Once Pocket ID is set up the password no longer opens the app.
 async function authorized(req, env) {
   if (await accessUser(req, env)) return true;
+  if (oidcEnabled(env)) return Boolean(await sessionUser(req, env));
   const expected = env.APP_PASSWORD || '';
   const got = (req.headers.get('Authorization') || '').replace(/^Bearer /, '');
   if (!expected || got.length !== expected.length) return false;
@@ -335,12 +339,18 @@ async function merchantLogo(url, req) {
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    if (url.pathname.startsWith('/auth/')) return handleAuth(req, env, url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     await ensureSchema(env.DB);
 
     if (url.pathname === '/api/ping') return json({ ok: true, plaidEnv: env.PLAID_ENV });
     if (url.pathname.startsWith('/api/logo/')) return merchantLogo(url, req);
-    if (!(await authorized(req, env))) return json({ error: 'Wrong password' }, 401);
+    // the session is a cookie, so refuse changes sent from another site's page
+    const origin = req.headers.get('Origin');
+    if (!['GET', 'HEAD'].includes(req.method) && origin && origin !== url.origin) return json({ error: 'Cross-site request refused' }, 403);
+    if (!(await authorized(req, env))) {
+      return oidcEnabled(env) ? json({ error: 'Sign in', login: 'oidc' }, 401) : json({ error: 'Wrong password', login: 'password' }, 401);
+    }
 
     for (const r of routes) {
       const m = req.method === r.method && url.pathname.match(r.re);

@@ -6,13 +6,13 @@ compatibility_date = "2025-09-01"
 directory = "./public"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*"]
+run_worker_first = ["/api/*", "/auth/*"]
 
 [[d1_databases]]
 binding = "DB"
 database_name = "budget"
 # Created with: wrangler d1 create budget
-database_id = "940142dc-8eb7-476c-8e43-9511a6b6788e"
+database_id = "847f7bbb-04ff-4855-b9ed-1e3bdcf93443"
 # Local development keeps its own copy under this id (wrangler dev and --local use it)
 preview_database_id = "00000000-0000-0000-0000-000000000000"
 
@@ -28,6 +28,9 @@ TIMEZONE = "America/New_York"
 #   ACCESS_TEAM_DOMAIN, ACCESS_AUD - optional: Cloudflare Access in front of the app, so its sign-in
 #                                    replaces the app password (from the Worker's Access settings:
 #                                    <team>.cloudflareaccess.com and the application's AUD tag)
+#   OIDC_ISSUER, OIDC_CLIENT_ID,   - optional: sign in with Pocket ID (or any OIDC provider) instead of
+#   OIDC_CLIENT_SECRET,              the app password. Callback URL to register: <app origin>/auth/callback
+#   SESSION_SECRET, ALLOWED_EMAILS   SESSION_SECRET: random 32+ chars; ALLOWED_EMAILS: comma-separated
 
 [triggers]
 # Every 2 hours: sync + alerts.  13:00 UTC (8-9am Eastern): daily digest / Monday weekly summary.

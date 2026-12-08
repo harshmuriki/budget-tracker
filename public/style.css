@@ -888,6 +888,7 @@ input:focus, select:focus { outline: none; border-color: var(--accent); box-shad
 .login { min-height: 80vh; display: grid; place-items: center; }
 .login .card { width: 100%; max-width: 360px; padding: 28px 24px 24px; }
 .login .brand { padding: 0 0 24px; font-size: 20px; }
+.login a.btn { text-decoration: none; }
 .login label { display: block; font-size: 13px; color: var(--ink-2); margin-bottom: 8px; }
 
 /* ---------- motion: one curve, short durations, nothing loops ---------- */
