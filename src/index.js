@@ -62,6 +62,16 @@ route('GET', '/api/months', (env) => monthlyTotals(env));
 route('GET', '/api/investments', (env) => investments(env));
 route('GET', '/api/investments/history', (env) => investmentHistory(env));
 route('GET', '/api/recurring', (env) => recurring(env));
+// "Not recurring": hide a merchant from the Recurring page, or { hidden: false } to show it again
+route('PUT', '/api/recurring/hidden', async (env, req) => {
+  const { merchant, hidden } = await req.json();
+  const name = typeof merchant === 'string' ? merchant.trim() : '';
+  if (!name) return json({ error: 'merchant is required' }, 400);
+  await (hidden === false
+    ? env.DB.prepare('DELETE FROM recurring_hidden WHERE merchant=?').bind(name)
+    : env.DB.prepare('INSERT OR REPLACE INTO recurring_hidden (merchant, hidden_at) VALUES (?, ?)').bind(name, nowIso())).run();
+  return { ok: true };
+});
 
 // ---------- Transactions ----------
 const TX_SORTS = {

@@ -38,6 +38,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS merchant_prefs (merchant TEXT PRIMARY KEY COLLATE NOCASE, hide_logo INTEGER DEFAULT 0, tile_color TEXT)`,
   // Colors you picked for categories, in place of the built-in ones
   `CREATE TABLE IF NOT EXISTS category_colors (category TEXT PRIMARY KEY, color TEXT NOT NULL)`,
+  // Merchants you marked "Not recurring": the Recurring page never lists them
+  `CREATE TABLE IF NOT EXISTS recurring_hidden (merchant TEXT PRIMARY KEY COLLATE NOCASE, hidden_at TEXT)`,
 ];
 // Columns added after a table first shipped
 const MIGRATIONS = [

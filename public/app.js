@@ -54,6 +54,7 @@ const ICONS = {
   calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
   grid: '<rect width="7" height="7" x="3" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="14" rx="1.5"/><rect width="7" height="7" x="3" y="14" rx="1.5"/>',
   investments: '<path d="M22 7 13.5 15.5 8.5 10.5 2 17"/><path d="M16 7h6v6"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   sort: '<path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 4v16"/>',
 };
 const icon = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -1005,13 +1006,26 @@ async function renderRecurring() {
     ${rec.items.length ? '<section class="card rcal tint-gold" id="rcal"></section>' : ''}
     ${groups.length ? groups.map(([label, list]) => `<div class="section-title">${label}</div>
       <section class="card"><div class="rows">${list.map((r) => `
-        <a href="#/activity?merchant=${encodeURIComponent(r.merchant)}"><span class="cal">${esc(monthName(r.nextDate.slice(0, 7), { month: 'short' }))}<b>${Number(r.nextDate.slice(8))}</b></span>
+        <div class="rec-row"><a href="#/activity?merchant=${encodeURIComponent(r.merchant)}"><span class="cal">${esc(monthName(r.nextDate.slice(0, 7), { month: 'short' }))}<b>${Number(r.nextDate.slice(8))}</b></span>
           ${tile(r, true)}
           <span class="grow ellipsis"><span class="title">${esc(nice(r.merchant))}</span>
             <span class="tx-meta"><span class="ellipsis">${esc(r.cadence)}${r.variable ? ', amount varies' : ''} · last ${esc(shortDate(r.lastDate))}</span>${acctChip(r)}</span></span>
-          <span class="amount">${fmt(r.amount)}</span></a>`).join('')}</div></section>`).join('')
-      : '<section class="card empty">No recurring charges found yet</section>'}`;
+          <span class="amount">${fmt(r.amount)}</span></a>
+          <button class="icon-btn rec-hide" data-hide-rec="${esc(r.merchant)}" aria-label="${esc(nice(r.merchant))} is not recurring" title="Not recurring">${icon('x')}</button></div>`).join('')}</div></section>`).join('')
+      : '<section class="card empty">No recurring charges found yet</section>'}
+    ${rec.hidden?.length ? `<div class="section-title">Marked not recurring</div>
+      <section class="card"><div class="rows">${rec.hidden.map((m) => `
+        <div><span class="grow ellipsis sec">${esc(nice(m))}</span><button class="btn quiet" data-unhide-rec="${esc(m)}">Show again</button></div>`).join('')}</div></section>` : ''}`;
   if (rec.items.length) recurringCalendar(document.getElementById('rcal'), rec.items);
+  const setHidden = async (merchant, hidden) => {
+    try {
+      await api('/api/recurring/hidden', { method: 'PUT', body: { merchant, hidden } });
+      toast(hidden ? `${nice(merchant)} won't show as recurring` : `${nice(merchant)} can show as recurring again`);
+      renderRecurring();
+    } catch (e) { toast(e.message); }
+  };
+  $app.querySelectorAll('[data-hide-rec]').forEach((b) => (b.onclick = () => setHidden(b.dataset.hideRec, true)));
+  $app.querySelectorAll('[data-unhide-rec]').forEach((b) => (b.onclick = () => setHidden(b.dataset.unhideRec, false)));
 }
 
 // ---- Recurring calendar ----

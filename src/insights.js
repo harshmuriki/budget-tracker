@@ -170,10 +170,14 @@ export async function recurring(env) {
      WHERE a.type IN ('credit','depository') AND t.amount > 0 AND t.pending=0
        AND t.category NOT IN ('Transfer','Income') AND t.date >= ? ORDER BY t.date`, since);
 
+  // merchants you marked "Not recurring"
+  const hiddenRows = await all(db, 'SELECT merchant FROM recurring_hidden ORDER BY merchant COLLATE NOCASE');
+  const hidden = new Set(hiddenRows.map((h) => h.merchant.toLowerCase().trim()));
+
   const groups = {};
   for (const r of rows) {
     const key = (r.merchant || '').toLowerCase().trim();
-    if (!key) continue;
+    if (!key || hidden.has(key)) continue;
     (groups[key] ||= []).push(r);
   }
 
@@ -204,7 +208,7 @@ export async function recurring(env) {
     }
   }
   out.sort((a, b) => b.monthly - a.monthly);
-  return { items: out, monthlyTotal: round(out.reduce((s, r) => s + r.monthly, 0)) };
+  return { items: out, monthlyTotal: round(out.reduce((s, r) => s + r.monthly, 0)), hidden: hiddenRows.map((h) => h.merchant) };
 }
 
 // Monthly and yearly charges land on the same day of the month (clamped for short months);
@@ -230,6 +234,9 @@ function amountClusters(list) {
   return clusters.filter((c) => c.length >= 2).map((c) => c.sort((a, b) => (a.date < b.date ? -1 : 1)));
 }
 
+// Everyday spending that repeats by habit, not by subscription
+const EVERYDAY = new Set(['Dining', 'Groceries', 'Shopping']);
+
 function detectCadence(charges, { onlyMonthly = false } = {}) {
   const byDay = [];
   for (const r of charges) if (!byDay.length || byDay[byDay.length - 1].date !== r.date) byDay.push(r);
@@ -248,11 +255,20 @@ function detectCadence(charges, { onlyMonthly = false } = {}) {
   else if (!onlyMonthly && gap >= 350 && gap <= 380) cadence = 'yearly';
   if (!cadence) return null;
 
+  // Only two charges (the brand-new-subscription case): a subscription bills on about the same day each
+  // month, and two same-priced meals or grocery runs a month apart aren't one
+  if (cadence === 'monthly' && byDay.length < 3) {
+    if (EVERYDAY.has(byDay[byDay.length - 1].category)) return null;
+    const diff = Math.abs(Number(byDay[0].date.slice(8)) - Number(byDay[1].date.slice(8)));
+    if (Math.min(diff, 31 - diff) > 3) return null;
+  }
+
   // Timing must be regular, not just a coincidental median
   const regular = gaps.filter((g) => Math.abs(g - gap) <= gap * 0.25).length / gaps.length;
   if (regular < 0.7) return null;
-  // Variable bills: amounts may move, but not wildly
+  // Variable bills: amounts may move, but not wildly, and meals or shopping trips aren't bills
   if (onlyMonthly) {
+    if (EVERYDAY.has(byDay[byDay.length - 1].category)) return null;
     const amts = byDay.map((r) => r.amount);
     const m = median(amts);
     if (amts.some((a) => a > m * 2.5 || a < m * 0.3)) return null;

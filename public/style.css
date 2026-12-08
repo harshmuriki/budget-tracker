@@ -262,6 +262,12 @@ aside#side { display: none; }
 .rows a:hover, .rows button.row:hover { background: var(--raised); }
 .rows .grow { flex: 1; min-width: 0; }
 .rows .title { font-weight: 500; }
+/* A Recurring row: the link fills it, the "Not recurring" button sits at the end */
+.rows > .rec-row { padding: 0 8px 0 0; gap: 0; transition: background-color 150ms var(--ease); }
+.rows > .rec-row:hover { background: var(--raised); }
+.rec-row > a { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 12px 12px 12px 20px; min-height: 56px; }
+.rows .rec-row > a:hover, .rows .rec-row > a:active { background: none; }
+.rec-hide { flex: none; color: var(--ink-3); }
 .amount { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .amount.in { color: var(--pos); }
 
