@@ -67,6 +67,9 @@ const MIGRATIONS = [
   'ALTER TABLE items ADD COLUMN webhook TEXT', // the webhook URL Plaid has for this connection
   // Which saved card (src/cards.js) an account is, when its name doesn't match on its own. NULL = match by name.
   'ALTER TABLE accounts ADD COLUMN card_product TEXT',
+  // On a payment that pays off one charge right away (Bilt rent: the rent charge and the bank payment for it,
+  // same card, same day): that charge's id. The payment then counts as a Transfer and Activity shows the pair as one row.
+  'ALTER TABLE transactions ADD COLUMN paid_for TEXT',
 ];
 
 // A color from the browser: '#rrggbb' or nothing

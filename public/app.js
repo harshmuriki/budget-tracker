@@ -777,7 +777,7 @@ function txMeta(t, showDate, withYear) {
   const elsewhere = t.budget_date && t.budget_date.slice(0, 7) !== t.date.slice(0, 7);
   return `<span class="tx-meta">${showDate ? `<span class="tx-date">${esc(shortDay(t.date, withYear))}</span>` : ''}
     <span class="chip-cat" style="--c:${c}">${esc(t.category)}</span>${elsewhere ? `<span class="tx-date">counts in ${esc(monthName(t.budget_date.slice(0, 7), { month: 'short' }))}</span>` : ''}
-    ${acctChip(t)}</span>`;
+    ${t.paid_now ? '<span class="tx-date">paid from bank</span>' : ''}${acctChip(t)}</span>`;
 }
 
 // The card or account a charge went on: a tiny card in its Accounts-page color, short name, last four
@@ -1707,7 +1707,7 @@ function editTx(t, cats, done) {
   if (!countMonths.includes(countIn)) countMonths.push(countIn);
   const s = openSheet(`
     <div class="sheet-head">${tile(t)}<div class="grow"><div class="title ellipsis">${esc(name)}</div>
-      <div class="meta">${esc(dayLabel(t.date, true))} · ${esc(t.account)} ····${esc(t.mask)}${t.pending ? ' · pending' : ''}</div></div>
+      <div class="meta">${esc(dayLabel(t.date, true))} · ${esc(t.account)} ····${esc(t.mask)}${t.pending ? ' · pending' : ''}${t.paid_now ? ' · paid from your bank right away' : ''}</div></div>
       <div class="amount ${t.amount < 0 ? 'in' : ''}" style="font-size:17px">${txAmt(t.amount)}</div></div>
     ${t.name && t.name !== t.merchant ? `<div class="meta" style="margin-top:8px">${esc(t.name)}</div>` : ''}
     <div class="sheet-label">Category</div>

@@ -149,6 +149,7 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
     for (const r of removed) stmts.push(db.prepare('DELETE FROM transactions WHERE id=?').bind(r.transaction_id));
     stmts.push(db.prepare("UPDATE items SET cursor=?, status='ok', last_error=NULL, last_sync=? WHERE item_id=?").bind(cursor, stamp, item.item_id));
     await batchChunks(db, stmts);
+    await pairInstantPayments(db);
     if (!hasMore) await refreshExtras(env, item);
 
     return { added: firstSync ? [] : added, hasMore, count: added.length };
@@ -157,6 +158,30 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
     await db.prepare('UPDATE items SET status=?, last_error=? WHERE item_id=?').bind(status, String(err.message).slice(0, 300), item.item_id).run();
     return { added: [], hasMore: false, error: err.message };
   }
+}
+
+/**
+ * A charge paid off at once from the bank (Bilt rent: "Bilt Housing Payment" +$1,500 and "Payment - Bilt Housing"
+ * -$1,500 on the card the same day) is one expense, not an expense and a refund. Links each such payment to its
+ * charge (paid_for), and files the payment as a Transfer so the charge counts once in its own category.
+ * A pair: same account, opposite amounts to the cent, at most a day apart, and the money-in side says "payment".
+ */
+export async function pairInstantPayments(db) {
+  await db.batch([
+    db.prepare(`UPDATE transactions AS pay SET paid_for = (
+        SELECT c.id FROM transactions c
+        WHERE c.account_id = pay.account_id AND c.id <> pay.id AND c.pending = 0 AND c.amount > 0
+          AND ROUND(c.amount, 2) = -ROUND(pay.amount, 2) AND ABS(julianday(c.date) - julianday(pay.date)) <= 1
+          AND c.category NOT IN ('Transfer', 'Income')
+          AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.paid_for = c.id)
+        ORDER BY c.date, c.id LIMIT 1)
+      WHERE pay.amount < 0 AND pay.pending = 0 AND pay.paid_for IS NULL
+        AND (LOWER(pay.name) LIKE '%payment%' OR LOWER(COALESCE(pay.merchant, '')) LIKE '%payment%')`),
+    // the charge went away (Plaid removed it): show the payment again
+    db.prepare('UPDATE transactions SET paid_for = NULL WHERE paid_for IS NOT NULL AND paid_for NOT IN (SELECT id FROM transactions)'),
+    // a re-synced payment gets its category from Plaid again; keep it a Transfer unless you picked one
+    db.prepare("UPDATE transactions SET category = 'Transfer' WHERE paid_for IS NOT NULL AND user_category = 0 AND category <> 'Transfer'"),
+  ]);
 }
 
 // ---- Extras: Plaid's recurring streams, card liabilities, and investments on a banking connection ----
