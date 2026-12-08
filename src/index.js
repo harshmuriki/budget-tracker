@@ -1,4 +1,4 @@
-import { ensureSchema, all, first, getSettings, DEFAULT_SETTINGS, nowIso, batchChunks, localDate, monthOf, budgetsFor, INCOME_KEY, LOGO_SQL, PREFS_JOIN, COUNT_DATE } from './db.js';
+import { ensureSchema, all, first, getSettings, DEFAULT_SETTINGS, nowIso, batchChunks, localDate, monthOf, budgetsFor, INCOME_KEY, LOGO_SQL, PREFS_JOIN, COUNT_DATE, hexColor } from './db.js';
 import { plaid } from './plaid.js';
 import { syncAll, syncItem, getItem } from './sync.js';
 import { overview, recurring, categoryAverages, netWorth, monthlyTotals, investments, investmentHistory } from './insights.js';
@@ -98,7 +98,7 @@ route('GET', '/api/transactions', async (env, req, url) => {
   const rows = await all(env.DB,
     `SELECT t.id, t.date, t.budget_date, t.name, t.merchant, t.amount, t.category, t.pending, ${LOGO_SQL} AS logo, p.tile_color AS tile_color, p.icon_url AS icon, t.user_category,
             t.logo IS NOT NULL AS has_logo, COALESCE(p.hide_logo, 0) AS logo_hidden,
-            a.name AS account, a.mask, a.type AS account_type
+            a.name AS account, a.mask, a.type AS account_type, a.color AS account_color
      FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
      WHERE ${where.join(' AND ')} AND a.hidden=0 ORDER BY ${TX_SORTS[p.get('sort')] || TX_SORTS.recent} LIMIT ? OFFSET ?`,
     ...args, limit + 1, offset);
@@ -219,14 +219,33 @@ route('DELETE', '/api/rules/:id', async (env, req, url, params) => {
 // ---------- Accounts ----------
 route('GET', '/api/accounts', async (env) => ({
   items: await all(env.DB, 'SELECT item_id, institution, kind, status, last_error, last_sync FROM items ORDER BY institution'),
-  accounts: await all(env.DB, 'SELECT account_id, item_id, name, official_name, mask, type, subtype, current, available, credit_limit, hidden FROM accounts ORDER BY type, name'),
+  accounts: await all(env.DB, 'SELECT account_id, item_id, name, official_name, mask, type, subtype, current, available, credit_limit, hidden, color FROM accounts ORDER BY type, name'),
   holdings: await all(env.DB, 'SELECT account_id, symbol, name, quantity, value FROM holdings ORDER BY value DESC'),
   netWorth: await netWorth(env.DB),
 }));
 
 route('PATCH', '/api/accounts/:id', async (env, req, url, params) => {
-  const { hidden } = await req.json();
-  await env.DB.prepare('UPDATE accounts SET hidden=? WHERE account_id=?').bind(hidden ? 1 : 0, params.id).run();
+  const body = await req.json();
+  const stmts = [];
+  if ('hidden' in body) stmts.push(env.DB.prepare('UPDATE accounts SET hidden=? WHERE account_id=?').bind(body.hidden ? 1 : 0, params.id));
+  // color: '#rrggbb' for your own card color, null to go back to the bank's look
+  if ('color' in body) stmts.push(env.DB.prepare('UPDATE accounts SET color=? WHERE account_id=?').bind(hexColor(body.color), params.id));
+  if (stmts.length) await env.DB.batch(stmts);
+  return { ok: true };
+});
+
+// ---------- Category colors ----------
+// Only the categories you recolored; everything else keeps the app's built-in color
+route('GET', '/api/category-colors', async (env) => Object.fromEntries(
+  (await all(env.DB, 'SELECT category, color FROM category_colors')).map((r) => [r.category, r.color])));
+
+route('PUT', '/api/category-colors', async (env, req) => {
+  const { category, color } = await req.json();
+  if (!CATEGORIES.includes(category)) return json({ error: 'Unknown category' }, 400);
+  const hex = hexColor(color);
+  await (hex
+    ? env.DB.prepare('INSERT OR REPLACE INTO category_colors (category, color) VALUES (?, ?)').bind(category, hex)
+    : env.DB.prepare('DELETE FROM category_colors WHERE category=?').bind(category)).run();
   return { ok: true };
 });
 

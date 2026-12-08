@@ -313,6 +313,14 @@ aside#side { display: none; }
 .mini-card.fidelity { background: linear-gradient(135deg, #3f8f3a, #1f561c); }
 .mini-card.navy { background: linear-gradient(135deg, #3a5c9c, #1d3766); }
 .mini-card.graphite { background: linear-gradient(135deg, #5a5a5e, #333336); }
+.mini-card.custom { background: linear-gradient(135deg, var(--cc), color-mix(in srgb, var(--cc) 65%, #000)); }
+.mini-card.big { display: block; width: 44px; height: 30px; border-radius: 5px; }
+/* The card-color button on the Accounts page */
+.acct-color { width: 22px; height: 15px; border-radius: 3px; cursor: pointer; transition: transform 120ms var(--ease); }
+.acct-color:hover { transform: scale(1.1); }
+.color-preview { flex: none; display: grid; place-items: center; }
+.custom-color { position: relative; cursor: pointer; display: inline-grid; place-items: center; }
+.custom-color input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
 .tag { font-size: 12px; line-height: 16px; color: var(--ink-3); border: 1px solid var(--line-2); border-radius: 6px; padding: 0 6px; margin-left: 8px; font-weight: 400; }
 .tag.neg { color: var(--neg); border-color: color-mix(in srgb, var(--neg) 35%, transparent); }
 
@@ -628,6 +636,10 @@ input:focus, select:focus { outline: none; border-color: var(--accent); box-shad
 .pcard.fidelity { background: linear-gradient(135deg, #3f8f3a 0%, #2b6e27 55%, #1f561c 100%); }
 .pcard.navy { background: linear-gradient(135deg, #24427a 0%, #172d57 100%); }
 .pcard.graphite { background: linear-gradient(135deg, #3a3a3d 0%, #222224 100%); }
+.pcard.custom { background: linear-gradient(135deg, var(--cc) 0%, color-mix(in srgb, var(--cc) 80%, #000) 55%, color-mix(in srgb, var(--cc) 62%, #000) 100%); }
+.pcard.custom.light { color: #1b1b18; }
+.pcard.custom.light .util { background: rgba(0, 0, 0, 0.15); }
+.pcard.custom.light .util span { background: rgba(0, 0, 0, 0.7); }
 
 /* ---------- sheet ---------- */
 #sheet-backdrop { position: fixed; inset: 0; z-index: 20; background: rgba(10, 10, 9, 0.4); animation: fade 200ms var(--ease); }

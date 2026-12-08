@@ -66,7 +66,52 @@ const CAT_COLORS = {
   'Gifts & Charity': '#cf8080', Loans: '#7c7c8c', Fees: '#b25a5a', Other: '#8d8d8d', 'Zelle & Venmo': '#4f9e8f',
   Income: '#3fa877', Transfer: '#a2a6ad',
 };
-const catColor = (c) => CAT_COLORS[c] || '#8d8d8d';
+// Colors you picked for categories (Settings → Category colors) win over the built-in ones
+let customCatColors = null;
+const loadCatColors = async () => { customCatColors = await api('/api/category-colors'); };
+const catColor = (c) => customCatColors?.[c] || CAT_COLORS[c] || '#8d8d8d';
+
+// Colors offered when you recolor a category or an account card (any other color via "Custom")
+const PICK_COLORS = [
+  '#d0645d', '#c8332e', '#d38a3a', '#c9a24a', '#b8962f', '#6b9e5e', '#06a35a', '#3fa877', '#3a9c9c', '#4f9e8f',
+  '#4f8fbf', '#2f5bd3', '#6d7fd4', '#7c9cff', '#8c74c9', '#7b5cc7', '#c0628f', '#c486b3', '#94735a', '#8d8d8d', '#3a3a3d',
+];
+// Light colors need dark text on a card
+const isLight = (hex) => {
+  const n = parseInt(hex.slice(1), 16);
+  return 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > 170;
+};
+
+/**
+ * A sheet for picking a color. current: '#rrggbb' or null (the default).
+ * preview(color) returns the HTML shown at the top; onSave(color or null) stores it.
+ */
+function openColorSheet({ title, sub, current, preview, onSave }) {
+  let chosen = current;
+  const custom = current && !PICK_COLORS.includes(current) ? current : '#7c9cff';
+  const s = openSheet(`
+    <div class="sheet-head"><span class="color-preview"></span><div class="grow"><div class="title ellipsis">${esc(title)}</div>${sub ? `<div class="meta">${esc(sub)}</div>` : ''}</div></div>
+    <div class="sheet-label">Color</div>
+    <div class="swatches" role="group" aria-label="Color">
+      <button type="button" class="swatch auto" data-pick="">Default</button>
+      ${PICK_COLORS.map((hex) => `<button type="button" class="swatch" data-pick="${hex}" style="background:${hex}" aria-label="${hex}"></button>`).join('')}
+      <label class="swatch auto custom-color">Custom<input type="color" value="${custom}" aria-label="Custom color"></label>
+    </div>
+    <div style="height:20px"></div>
+    <div style="display:flex;gap:8px"><button class="btn secondary" id="cancel" style="flex:1">Cancel</button><button class="btn" id="save" style="flex:2">Save</button></div>`);
+  const show = () => {
+    s.querySelector('.color-preview').innerHTML = preview(chosen);
+    s.querySelectorAll('[data-pick]').forEach((b) => b.setAttribute('aria-pressed', String((b.dataset.pick || null) === chosen)));
+    s.querySelector('.custom-color').setAttribute('aria-pressed', String(Boolean(chosen) && !PICK_COLORS.includes(chosen)));
+  };
+  s.querySelectorAll('[data-pick]').forEach((b) => (b.onclick = () => { chosen = b.dataset.pick || null; show(); }));
+  s.querySelector('.custom-color input').oninput = (e) => { chosen = e.target.value.toLowerCase(); show(); };
+  s.querySelector('#cancel').onclick = closeSheet;
+  s.querySelector('#save').onclick = async () => {
+    try { await onSave(chosen); closeSheet(); toast('Saved'); } catch (e) { toast(e.message); }
+  };
+  show();
+}
 const dot = (c) => `<span class="dot" style="background:${catColor(c)}"></span>`;
 
 // Solid tile colors you can pick for a merchant (white category icon on top)
@@ -728,7 +773,7 @@ function txMeta(t, showDate, withYear) {
   const elsewhere = t.budget_date && t.budget_date.slice(0, 7) !== t.date.slice(0, 7);
   return `<span class="tx-meta">${showDate ? `<span class="tx-date">${esc(shortDay(t.date, withYear))}</span>` : ''}
     <span class="chip-cat" style="--c:${c}">${esc(t.category)}</span>${elsewhere ? `<span class="tx-date">counts in ${esc(monthName(t.budget_date.slice(0, 7), { month: 'short' }))}</span>` : ''}
-    <span class="chip-acct"><span class="mini-card ${cardStyle({ type: t.account_type }, t.account)}" aria-hidden="true"></span><span class="ellipsis">${esc(shortAccount(t.account))}</span><span class="mask">${esc(t.mask || '')}</span></span></span>`;
+    <span class="chip-acct"><span class="mini-card ${cardStyle({ type: t.account_type, color: t.account_color }, t.account)}"${cardColor(t.account_color)} aria-hidden="true"></span><span class="ellipsis">${esc(shortAccount(t.account))}</span><span class="mask">${esc(t.mask || '')}</span></span></span>`;
 }
 
 function txRow(t, { showDate = false, withYear } = {}) {
@@ -1916,6 +1961,7 @@ async function importHistory(itemId) {
 // Each card in the color of the real thing: Amex Gold is gold metal, both Bank of America
 // cards are red (debit brighter, Customized Cash deeper), Fidelity has no card so it gets Fidelity green
 function cardStyle(a, inst) {
+  if (a.color) return isLight(a.color) ? 'custom light' : 'custom';
   const i = `${inst || ''} ${a.name || ''}`.toLowerCase();
   if (i.includes('american express') || i.includes('amex')) return 'gold';
   if (i.includes('fidelity')) return 'fidelity';
@@ -1927,11 +1973,14 @@ function cardStyle(a, inst) {
   return 'graphite';
 }
 
+// The color you picked for a card, for the .custom look
+const cardColor = (hex) => (hex ? ` style="--cc:${esc(hex)}"` : '');
+
 function paymentCard(a, inst) {
   const owed = a.type === 'credit' || a.type === 'loan';
   const bal = owed ? Math.abs(a.current || 0) : (a.current || 0);
   const util = owed && a.credit_limit ? Math.min(bal / a.credit_limit, 1) : null;
-  return `<div class="pcard ${cardStyle(a, inst)}">
+  return `<div class="pcard ${cardStyle(a, inst)}"${cardColor(a.color)}>
     <div class="top"><div><div class="inst">${esc(inst)}</div><div class="acct ellipsis">${esc(a.name)}</div></div>${a.type === 'credit' || a.type === 'depository' ? '<span class="chip"></span>' : ''}</div>
     <div><div class="small" style="opacity:.8">${owed ? 'Balance' : a.type === 'investment' ? 'Value' : 'Available'}</div>
       <div class="bal">${fmt(owed ? bal : (a.available ?? bal))}</div>
@@ -1975,6 +2024,7 @@ async function renderAccounts() {
           return `<div style="${a.hidden ? 'opacity:.5' : ''}"><span class="grow" style="min-width:0"><span class="acct-name"><span class="ellipsis">${esc(a.name)}</span><span class="muted mono">····${esc(a.mask)}</span></span>
               <span class="meta" style="display:block">${esc(a.subtype || a.type)}${a.hidden ? ' · hidden from totals' : ''}</span></span>
               <span class="amount">${fmt(bal)}</span>
+              <button class="acct-color mini-card ${cardStyle(a, it.institution)}"${cardColor(a.color)} data-color="${esc(a.account_id)}" aria-label="Card color for ${esc(a.name)}" title="Card color"></button>
               <button class="btn quiet" data-hide="${esc(a.account_id)}" data-hidden="${a.hidden}">${a.hidden ? 'Show' : 'Hide'}</button></div>
             ${hs.slice(0, 8).map((h) => `<div class="holding"><span class="grow ellipsis sec">${esc(h.symbol || h.name)}</span><span class="amount small">${fmt(h.value)}</span></div>`).join('')}`;
         }).join('')}
@@ -1988,6 +2038,15 @@ async function renderAccounts() {
 
   $app.querySelectorAll('[data-fix]').forEach((b) => (b.onclick = () => openLink({ item_id: b.dataset.fix })));
   $app.querySelectorAll('[data-link]').forEach((b) => (b.onclick = () => openLink({ kind: b.dataset.link })));
+  $app.querySelectorAll('[data-color]').forEach((b) => (b.onclick = () => {
+    const a = accounts.find((x) => x.account_id === b.dataset.color);
+    const inst = instOf[a.item_id];
+    openColorSheet({
+      title: a.name, sub: `${inst} ····${a.mask}`, current: a.color || null,
+      preview: (color) => `<span class="mini-card big ${cardStyle({ ...a, color }, inst)}"${cardColor(color)}></span>`,
+      onSave: async (color) => { await api(`/api/accounts/${encodeURIComponent(a.account_id)}`, { method: 'PATCH', body: { color } }); renderAccounts(); },
+    });
+  }));
   $app.querySelectorAll('[data-hide]').forEach((b) => (b.onclick = async () => {
     await api(`/api/accounts/${b.dataset.hide}`, { method: 'PATCH', body: { hidden: b.dataset.hidden !== '1' } }); renderAccounts();
   }));
@@ -2276,6 +2335,11 @@ async function renderSettings() {
       <div><span class="grow ellipsis">${esc(nice(r.pattern))}<span class="meta" style="display:block">${dot(r.category)} ${esc(r.category)}</span></span><button class="btn danger" data-rule="${r.id}">Remove</button></div>`).join('')}</div>`
       : '<div class="card-foot small muted" style="padding-top:16px">Rules appear here when you recategorize a purchase for a whole merchant</div>'}</section>
 
+    <div class="section-title">Category colors</div>
+    <section class="card"><div class="rows">${Object.keys(CAT_COLORS).map((c) => `
+      <button class="row" data-cat-color="${esc(c)}">${dot(c)}<span class="grow">${esc(c)}</span><span class="meta">${customCatColors?.[c] ? 'Custom' : ''}</span>${icon('right')}</button>`).join('')}
+    </div></section>
+
     <div class="section-title">This device</div>
     <section class="card"><div class="rows">
       <button class="row" id="sync">${icon('sync')}<span class="grow">Sync now</span><span class="meta">${esc(ago(state.lastSync))}</span></button>
@@ -2287,6 +2351,14 @@ async function renderSettings() {
     await api('/api/settings', { method: 'PUT', body: { [i.dataset.set]: i.checked ? '1' : '0' } }); toast('Saved');
   }));
   $app.querySelectorAll('[data-rule]').forEach((b) => (b.onclick = async () => { await api(`/api/rules/${b.dataset.rule}`, { method: 'DELETE' }); renderSettings(); }));
+  $app.querySelectorAll('[data-cat-color]').forEach((b) => (b.onclick = () => {
+    const c = b.dataset.catColor;
+    openColorSheet({
+      title: c, sub: 'Dots, chips and bars for this category', current: customCatColors?.[c] || null,
+      preview: (color) => `<div class="tile cat" style="--c:${color || CAT_COLORS[c]}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true">${CAT_ICONS[c] || CAT_ICONS.Other}</svg></div>`,
+      onSave: async (color) => { await api('/api/category-colors', { method: 'PUT', body: { category: c, color } }); await loadCatColors(); renderSettings(); },
+    });
+  }));
   document.getElementById('threshold').onchange = async (e) => { await api('/api/settings', { method: 'PUT', body: { largeTxThreshold: e.target.value } }); toast('Saved'); };
   document.getElementById('test-email').onclick = async () => { try { await api('/api/test-email', { method: 'POST' }); toast('Test email sent'); } catch (e) { toast(e.message); } };
   document.getElementById('weekly-now').onclick = async () => { try { await api('/api/send-summary', { method: 'POST', body: { kind: 'weekly' } }); toast('Summary sent'); } catch (e) { toast(e.message); } };
@@ -2316,6 +2388,7 @@ async function route() {
   const [path, query] = (location.hash.slice(1) || '/').split('?');
   const params = new URLSearchParams(query || '');
   try {
+    if (!customCatColors) await loadCatColors().catch(() => { customCatColors = {}; });
     if (path === '/activity') await renderActivity(params);
     else if (path === '/budgets') await renderBudgets();
     else if (path === '/recurring') await renderRecurring();

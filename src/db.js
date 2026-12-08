@@ -36,6 +36,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`,
   // Per-merchant display choices: Plaid's logo, the category icon on a chosen tile color, or your own icon image
   `CREATE TABLE IF NOT EXISTS merchant_prefs (merchant TEXT PRIMARY KEY COLLATE NOCASE, hide_logo INTEGER DEFAULT 0, tile_color TEXT)`,
+  // Colors you picked for categories, in place of the built-in ones
+  `CREATE TABLE IF NOT EXISTS category_colors (category TEXT PRIMARY KEY, color TEXT NOT NULL)`,
 ];
 // Columns added after a table first shipped
 const MIGRATIONS = [
@@ -44,7 +46,11 @@ const MIGRATIONS = [
   // The day a transaction counts on for budgets, when that's not the day it happened
   // (a roommate's rent share for December that arrives in November). NULL = its own date.
   'ALTER TABLE transactions ADD COLUMN budget_date TEXT',
+  'ALTER TABLE accounts ADD COLUMN color TEXT', // a color you picked for the card, NULL = its bank's look
 ];
+
+// A color from the browser: '#rrggbb' or nothing
+export const hexColor = (v) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : null);
 
 // The date a transaction counts on for budgets and spending totals (table aliased t)
 export const COUNT_DATE = 'COALESCE(t.budget_date, t.date)';
