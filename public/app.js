@@ -55,6 +55,7 @@ const ICONS = {
   calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
   grid: '<rect width="7" height="7" x="3" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="14" rx="1.5"/><rect width="7" height="7" x="3" y="14" rx="1.5"/>',
   investments: '<path d="M22 7 13.5 15.5 8.5 10.5 2 17"/><path d="M16 7h6v6"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   sort: '<path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 4v16"/>',
 };
 const icon = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -776,8 +777,11 @@ function txMeta(t, showDate, withYear) {
   const elsewhere = t.budget_date && t.budget_date.slice(0, 7) !== t.date.slice(0, 7);
   return `<span class="tx-meta">${showDate ? `<span class="tx-date">${esc(shortDay(t.date, withYear))}</span>` : ''}
     <span class="chip-cat" style="--c:${c}">${esc(t.category)}</span>${elsewhere ? `<span class="tx-date">counts in ${esc(monthName(t.budget_date.slice(0, 7), { month: 'short' }))}</span>` : ''}
-    <span class="chip-acct"><span class="mini-card ${cardStyle({ type: t.account_type, color: t.account_color }, t.account)}"${cardColor(t.account_color)} aria-hidden="true"></span><span class="ellipsis">${esc(shortAccount(t.account))}</span><span class="mask">${esc(t.mask || '')}</span></span></span>`;
+    ${acctChip(t)}</span>`;
 }
+
+// The card or account a charge went on: a tiny card in its Accounts-page color, short name, last four
+const acctChip = (t) => (t.account ? `<span class="chip-acct"><span class="mini-card ${cardStyle({ type: t.account_type, color: t.account_color }, t.account)}"${cardColor(t.account_color)} aria-hidden="true"></span><span class="ellipsis">${esc(shortAccount(t.account))}</span><span class="mask">${esc(t.mask || '')}</span></span>` : '');
 
 function txRow(t, { showDate = false, withYear } = {}) {
   return `<button class="row" data-id="${esc(t.id)}">${tile(t)}
@@ -1005,13 +1009,26 @@ async function renderRecurring() {
     ${rec.items.length ? '<section class="card rcal tint-gold" id="rcal"></section>' : ''}
     ${groups.length ? groups.map(([label, list]) => `<div class="section-title">${label}</div>
       <section class="card"><div class="rows">${list.map((r) => `
-        <a href="#/activity?merchant=${encodeURIComponent(r.merchant)}"><span class="cal">${esc(monthName(r.nextDate.slice(0, 7), { month: 'short' }))}<b>${Number(r.nextDate.slice(8))}</b></span>
+        <div class="rec-row"><a href="#/activity?merchant=${encodeURIComponent(r.merchant)}"><span class="cal">${esc(monthName(r.nextDate.slice(0, 7), { month: 'short' }))}<b>${Number(r.nextDate.slice(8))}</b></span>
           ${tile(r, true)}
           <span class="grow ellipsis"><span class="title">${esc(nice(r.merchant))}</span>
-            <span class="meta" style="display:block">${esc(r.cadence)}${r.variable ? ', amount varies' : ''} · last ${esc(shortDate(r.lastDate))}</span></span>
-          <span class="amount">${fmt(r.amount)}</span></a>`).join('')}</div></section>`).join('')
-      : '<section class="card empty">No recurring charges found yet</section>'}`;
+            <span class="tx-meta"><span class="ellipsis">${esc(r.cadence)}${r.variable ? ', amount varies' : ''} · last ${esc(shortDate(r.lastDate))}</span>${acctChip(r)}</span></span>
+          <span class="amount">${fmt(r.amount)}</span></a>
+          <button class="icon-btn rec-hide" data-hide-rec="${esc(r.merchant)}" aria-label="${esc(nice(r.merchant))} is not recurring" title="Not recurring">${icon('x')}</button></div>`).join('')}</div></section>`).join('')
+      : '<section class="card empty">No recurring charges found yet</section>'}
+    ${rec.hidden?.length ? `<div class="section-title">Marked not recurring</div>
+      <section class="card"><div class="rows">${rec.hidden.map((m) => `
+        <div><span class="grow ellipsis sec">${esc(nice(m))}</span><button class="btn quiet" data-unhide-rec="${esc(m)}">Show again</button></div>`).join('')}</div></section>` : ''}`;
   if (rec.items.length) recurringCalendar(document.getElementById('rcal'), rec.items);
+  const setHidden = async (merchant, hidden) => {
+    try {
+      await api('/api/recurring/hidden', { method: 'PUT', body: { merchant, hidden } });
+      toast(hidden ? `${nice(merchant)} won't show as recurring` : `${nice(merchant)} can show as recurring again`);
+      renderRecurring();
+    } catch (e) { toast(e.message); }
+  };
+  $app.querySelectorAll('[data-hide-rec]').forEach((b) => (b.onclick = () => setHidden(b.dataset.hideRec, true)));
+  $app.querySelectorAll('[data-unhide-rec]').forEach((b) => (b.onclick = () => setHidden(b.dataset.unhideRec, false)));
 }
 
 // ---- Recurring calendar ----
@@ -1026,7 +1043,8 @@ function chargeDates(r, month) {
   const out = [];
   for (let k = 0; k < 600; k++) {
     let d;
-    if (r.cadence === 'weekly') d = new Date(base.getTime() + k * 7 * 864e5);
+    const stepDays = { weekly: 7, 'every 2 weeks': 14, 'twice a month': 15 }[r.cadence];
+    if (stepDays) d = new Date(base.getTime() + k * stepDays * 864e5);
     else {
       // monthly / yearly keep the same day of month, clamped to short months
       const months = r.cadence === 'yearly' ? 12 * k : k;
@@ -1107,7 +1125,7 @@ function recurringCalendar(el, items) {
         ${sel.length ? `<div class="rows">${sel.map((c) => `
           <a href="#/activity?merchant=${encodeURIComponent(c.r.merchant)}">${tile(c.r)}
             <span class="grow ellipsis"><span class="title">${esc(nice(c.r.merchant))}</span>
-              <span class="meta" style="display:block">${esc(c.r.cadence)}${c.r.variable ? ', amount varies' : ''}</span></span>
+              <span class="tx-meta"><span class="ellipsis">${esc(c.r.cadence)}${c.r.variable ? ', amount varies' : ''}</span>${acctChip(c.r)}</span></span>
             ${statusTag(c.status)}<span class="amount">${fmt(c.r.amount)}</span></a>`).join('')}</div>`
           : '<div class="meta cal-none">Nothing due this day</div>'}
       </div>`;
@@ -1939,7 +1957,7 @@ async function openLink({ kind, item_id }) {
     window.Plaid.create({
       token: link_token,
       onSuccess: async (public_token, meta) => {
-        if (item_id) { await api(`/api/items/${item_id}/fixed`, { method: 'POST' }); toast('Connection fixed'); }
+        if (item_id) { await api(`/api/items/${item_id}/fixed`, { method: 'POST' }); toast('Connection updated'); }
         else {
           const r = await api('/api/exchange', { method: 'POST', body: { public_token, institution: meta.institution?.name || 'Bank', kind } });
           await importHistory(r.item_id);
@@ -1979,6 +1997,17 @@ function cardStyle(a, inst) {
 // The color you picked for a card, for the .custom look
 const cardColor = (hex) => (hex ? ` style="--cc:${esc(hex)}"` : '');
 
+// "Due Dec 15 · min $35", "Paid · next due Jan 15" or "Overdue" for a card with Plaid Liabilities data
+function dueLine(a) {
+  if (!a.due_date) return '';
+  if (a.is_overdue) return `Overdue · was due ${shortDate(a.due_date)}`;
+  const paid = a.last_payment_date && a.statement_date && a.last_payment_date >= a.statement_date;
+  if (paid || !(a.statement_balance > 0)) return `Paid · next due ${shortDate(a.due_date)}`;
+  return `Due ${shortDate(a.due_date)}${a.minimum_payment ? ` · min ${fmt(a.minimum_payment)}` : ''}`;
+}
+// needs_consent ('investments,liabilities') in words
+const consentWhat = (s) => s.split(',').map((p) => ({ investments: 'your investments', liabilities: 'card due dates and minimum payments' }[p] || p)).join(' and ');
+
 function paymentCard(a, inst) {
   const owed = a.type === 'credit' || a.type === 'loan';
   const bal = owed ? Math.abs(a.current || 0) : (a.current || 0);
@@ -1987,6 +2016,7 @@ function paymentCard(a, inst) {
     <div class="top"><div><div class="inst">${esc(inst)}</div><div class="acct ellipsis">${esc(a.name)}</div></div>${a.type === 'credit' || a.type === 'depository' ? '<span class="chip"></span>' : ''}</div>
     <div><div class="small" style="opacity:.8">${owed ? 'Balance' : a.type === 'investment' ? 'Value' : 'Available'}</div>
       <div class="bal">${fmt(owed ? bal : (a.available ?? bal))}</div>
+      ${dueLine(a) ? `<div class="small due">${esc(dueLine(a))}</div>` : ''}
       ${util != null ? `<div class="util"><span style="width:${util * 100}%"></span></div>` : ''}</div>
     <div class="bottom"><span class="mask">···· ${esc(a.mask)}</span><span>${util != null ? `${fmt(a.credit_limit)} limit` : esc(a.subtype || a.type)}</span></div>
   </div>`;
@@ -2117,13 +2147,14 @@ async function renderAccounts() {
 
     ${items.map((it) => `
       <div class="section-title">${esc(it.institution)} · synced ${esc(ago(it.last_sync))}</div>
-      ${it.status !== 'ok' ? `<div class="notice">${icon('alert')}<div class="grow">Needs to reconnect<div class="meta">${esc(it.last_error || it.status)}</div></div><button class="btn" data-fix="${esc(it.item_id)}">Reconnect</button></div>` : ''}
+      ${it.status !== 'ok' ? `<div class="notice">${icon('alert')}<div class="grow">Needs to reconnect<div class="meta">${esc(it.last_error || it.status)}</div></div><button class="btn" data-fix="${esc(it.item_id)}">Reconnect</button></div>`
+        : it.needs_consent ? `<div class="notice">${icon('plus')}<div class="grow">More from ${esc(it.institution)}<div class="meta">Allow ${esc(consentWhat(it.needs_consent))}. It's a quick bank login and uses no new connection.</div></div><button class="btn" data-fix="${esc(it.item_id)}">Allow</button></div>` : ''}
       <section class="card"><div class="rows">
         ${accounts.filter((a) => a.item_id === it.item_id).map((a) => {
           const bal = (a.type === 'credit' || a.type === 'loan') ? -Math.abs(a.current || 0) : (a.current || 0);
           const hs = holdings.filter((h) => h.account_id === a.account_id);
           return `<div style="${a.hidden ? 'opacity:.5' : ''}"><span class="grow" style="min-width:0"><span class="acct-name"><span class="ellipsis">${esc(a.name)}</span><span class="muted mono">····${esc(a.mask)}</span></span>
-              <span class="meta" style="display:block">${esc(a.subtype || a.type)}${a.hidden ? ' · hidden from totals' : ''}</span></span>
+              <span class="meta" style="display:block">${esc(a.subtype || a.type)}${dueLine(a) ? ` · ${esc(dueLine(a))}` : ''}${a.hidden ? ' · hidden from totals' : ''}</span></span>
               <span class="amount">${fmt(bal)}</span>
               <button class="acct-color mini-card ${cardStyle(a, it.institution)}"${cardColor(a.color)} data-color="${esc(a.account_id)}" aria-label="Card color for ${esc(a.name)}" title="Card color"></button>
               <button class="btn quiet" data-hide="${esc(a.account_id)}" data-hidden="${a.hidden}">${a.hidden ? 'Show' : 'Hide'}</button></div>
@@ -2424,6 +2455,7 @@ async function renderSettings() {
       ${toggle('largeTxAlerts', 'Large charges', 'When one purchase is over the amount below')}
       <div><span class="grow">Large charge amount</span><input class="money-input" id="threshold" inputmode="decimal" value="${esc(settings.largeTxThreshold)}" aria-label="Large charge amount"></div>
       ${toggle('weeklySummary', 'Weekly summary', 'Monday morning: last week, budgets, what\'s coming up')}
+      ${toggle('dueAlerts', 'Card due dates', '3 days before a card payment is due, unless it\'s paid')}
       ${toggle('dailyDigest', 'Daily digest', 'Every morning: yesterday\'s spending')}
       <div><span class="grow small"><span style="display:block">Sends to <b style="font-weight:500">${esc(email.to || 'no address set')}</b></span>
         <span class="${email.configured ? 'sec' : 'neg'}">${email.configured ? 'Email is set up' : email.to ? 'Not sending yet: add the RESEND_API_KEY secret' : 'Not sending yet: add RESEND_API_KEY and ALERT_EMAIL'}</span></span>

@@ -1,6 +1,7 @@
 import { ensureSchema, all, first, getSettings, DEFAULT_SETTINGS, nowIso, batchChunks, localDate, monthOf, budgetsFor, INCOME_KEY, LOGO_SQL, PREFS_JOIN, COUNT_DATE, hexColor } from './db.js';
 import { plaid } from './plaid.js';
-import { syncAll, syncItem, getItem } from './sync.js';
+import { syncAll, syncItem, getItem, refreshExtras } from './sync.js';
+import { plaidWebhook, ensureWebhooks, webhookUrl } from './webhooks.js';
 import { overview, recurring, categoryAverages, netWorth, monthlyTotals, investments, investmentHistory } from './insights.js';
 import { checkAlerts, sendSummary, sendEmail, isMondayLocal } from './email.js';
 import { CATEGORIES, NON_SPEND, BUDGET_KEYS, BUCKETS, GROUPS } from './categories.js';
@@ -65,6 +66,16 @@ route('GET', '/api/months', (env) => monthlyTotals(env));
 route('GET', '/api/investments', (env) => investments(env));
 route('GET', '/api/investments/history', (env) => investmentHistory(env));
 route('GET', '/api/recurring', (env) => recurring(env));
+// "Not recurring": hide a merchant from the Recurring page, or { hidden: false } to show it again
+route('PUT', '/api/recurring/hidden', async (env, req) => {
+  const { merchant, hidden } = await req.json();
+  const name = typeof merchant === 'string' ? merchant.trim() : '';
+  if (!name) return json({ error: 'merchant is required' }, 400);
+  await (hidden === false
+    ? env.DB.prepare('DELETE FROM recurring_hidden WHERE merchant=?').bind(name)
+    : env.DB.prepare('INSERT OR REPLACE INTO recurring_hidden (merchant, hidden_at) VALUES (?, ?)').bind(name, nowIso())).run();
+  return { ok: true };
+});
 
 // ---------- Transactions ----------
 const TX_SORTS = {
@@ -221,8 +232,11 @@ route('DELETE', '/api/rules/:id', async (env, req, url, params) => {
 
 // ---------- Accounts ----------
 route('GET', '/api/accounts', async (env) => ({
-  items: await all(env.DB, 'SELECT item_id, institution, kind, status, last_error, last_sync FROM items ORDER BY institution'),
-  accounts: await all(env.DB, 'SELECT account_id, item_id, name, official_name, mask, type, subtype, current, available, credit_limit, hidden, color FROM accounts ORDER BY type, name'),
+  items: await all(env.DB, 'SELECT item_id, institution, kind, status, last_error, last_sync, needs_consent FROM items ORDER BY institution'),
+  // card statement details (Plaid Liabilities) ride along on credit accounts
+  accounts: await all(env.DB, `SELECT a.account_id, a.item_id, a.name, a.official_name, a.mask, a.type, a.subtype, a.current, a.available, a.credit_limit, a.hidden, a.color,
+      l.statement_balance, l.statement_date, l.minimum_payment, l.due_date, l.last_payment_amount, l.last_payment_date, l.is_overdue, l.apr
+    FROM accounts a LEFT JOIN card_liabilities l ON l.account_id = a.account_id ORDER BY a.type, a.name`),
   holdings: await all(env.DB, 'SELECT account_id, symbol, name, quantity, value FROM holdings ORDER BY value DESC'),
   netWorth: await netWorth(env.DB),
 }));
@@ -278,8 +292,10 @@ const lastSyncOf = async (env) => (await first(env.DB, 'SELECT MAX(last_sync) AS
 // When the data was last pulled from the banks (every page's sidebar shows it)
 route('GET', '/api/status', async (env) => ({ lastSync: await lastSyncOf(env) }));
 
-route('POST', '/api/sync', async (env) => {
+route('POST', '/api/sync', async (env, req, url) => {
   const r = await syncAll(env, { maxPages: 3 });
+  // make sure Plaid knows where to send news for each connection (only does anything once per connection)
+  r.errors.push(...(await ensureWebhooks(env, url.origin).catch((e) => [`webhooks: ${e.message}`])));
   await checkAlerts(env, r.added).catch((e) => r.errors.push(`alerts: ${e.message}`));
   return { ok: true, added: r.added.length, errors: r.errors, lastSync: await lastSyncOf(env) };
 });
@@ -294,13 +310,17 @@ route('POST', '/api/items/:id/sync', async (env, req, url, params) => {
 });
 
 // ---------- Plaid Link ----------
-route('POST', '/api/link-token', async (env, req) => {
+route('POST', '/api/link-token', async (env, req, url) => {
   const { kind = 'banking', item_id } = await req.json().catch(() => ({}));
   const body = { client_name: 'Budget', user: { client_user_id: 'owner' }, country_codes: ['US'], language: 'en' };
+  if (webhookUrl(url.origin)) body.webhook = webhookUrl(url.origin);
   if (item_id) {
-    const item = await getItem(env, item_id); // update mode: fix a broken connection
+    const item = await getItem(env, item_id); // update mode: fix a broken connection, or allow more data
     if (!item) return json({ error: 'Not found' }, 404);
     body.access_token = item.access_token;
+    // products this connection still needs your OK for: Link asks for it in the same flow
+    const extra = (item.needs_consent || '').split(',').filter((p) => p === 'investments' || p === 'liabilities');
+    if (extra.length) body.additional_consented_products = extra;
   } else if (kind === 'investments') {
     body.products = ['investments'];
   } else {
@@ -327,7 +347,10 @@ route('POST', '/api/exchange', async (env, req) => {
 // After fixing a connection in update mode
 route('POST', '/api/items/:id/fixed', async (env, req, url, params) => {
   await env.DB.prepare("UPDATE items SET status='ok', last_error=NULL WHERE item_id=?").bind(params.id).run();
-  return { ok: true };
+  // anything you just allowed (investments, card due dates) comes in right away
+  const item = await getItem(env, params.id);
+  if (item) await refreshExtras(env, item, { force: true });
+  return { ok: true, needs: (await getItem(env, params.id))?.needs_consent || null };
 });
 
 // Bring in connections you already made (e.g. from the link test) without using new Plaid slots.
@@ -379,7 +402,7 @@ async function merchantLogo(url, req) {
 
 // ---------- Entry points ----------
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (url.pathname.startsWith('/auth/')) return handleAuth(req, env, url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
@@ -387,6 +410,7 @@ export default {
 
     if (url.pathname === '/api/ping') return json({ ok: true, plaidEnv: env.PLAID_ENV });
     if (url.pathname.startsWith('/api/logo/')) return merchantLogo(url, req);
+    if (url.pathname === '/api/plaid/webhook' && req.method === 'POST') return plaidWebhook(req, env, ctx);
     // the session is a cookie, so refuse changes sent from another site's page
     const origin = req.headers.get('Origin');
     if (!['GET', 'HEAD'].includes(req.method) && origin && origin !== url.origin) return json({ error: 'Cross-site request refused' }, 403);

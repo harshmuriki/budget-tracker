@@ -161,22 +161,60 @@ export async function categoryAverages(env, month) {
 }
 
 /** Finds charges that repeat on a regular schedule (subscriptions, bills). */
+// Plaid's stream frequency -> how the app says it, and that cadence's charges per month
+const PLAID_CADENCE = { WEEKLY: 'weekly', BIWEEKLY: 'every 2 weeks', SEMI_MONTHLY: 'twice a month', MONTHLY: 'monthly', ANNUALLY: 'yearly' };
+const PER_MONTH = { weekly: 52 / 12, 'every 2 weeks': 26 / 12, 'twice a month': 2, monthly: 1, yearly: 1 / 12 };
+
 export async function recurring(env) {
   const db = env.DB;
   const since = new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10);
   const rows = await all(db,
-    `SELECT t.merchant, t.date, t.amount, t.category, ${LOGO_SQL} AS logo, p.tile_color AS tile_color, p.icon_url AS icon FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
+    `SELECT t.merchant, t.date, t.amount, t.category, ${LOGO_SQL} AS logo, p.tile_color AS tile_color, p.icon_url AS icon,
+            a.name AS account, a.mask, a.type AS account_type, a.color AS account_color FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
      WHERE a.type IN ('credit','depository') AND t.amount > 0 AND t.pending=0
        AND t.category NOT IN ('Transfer','Income') AND t.date >= ? ORDER BY t.date`, since);
 
+  // merchants you marked "Not recurring"
+  const hiddenRows = await all(db, 'SELECT merchant FROM recurring_hidden ORDER BY merchant COLLATE NOCASE');
+  const hidden = new Set(hiddenRows.map((h) => h.merchant.toLowerCase().trim()));
+
+  const out = [];
+  // 1) Plaid's own recurring streams come first: it sees far more history than we do, so it rarely
+  //    mistakes habits for subscriptions. Names, categories and logos come from our copy of its latest charge.
+  const streams = await all(db,
+    `SELECT s.*, t.merchant AS txn_merchant, t.category, ${LOGO_SQL} AS logo, p.tile_color AS tile_color, p.icon_url AS icon,
+            a.name AS account, a.mask, a.type AS account_type, a.color AS account_color
+     FROM plaid_streams s JOIN accounts a ON a.account_id = s.account_id
+     LEFT JOIN transactions t ON t.id = s.txn_id ${PREFS_JOIN}
+     WHERE s.is_active = 1 AND COALESCE(s.status, '') != 'TOMBSTONED' AND a.hidden = 0`);
+  const covered = new Set();
+  for (const s of streams) {
+    const cadence = PLAID_CADENCE[s.frequency];
+    const merchant = s.txn_merchant || s.merchant;
+    const key = (merchant || '').toLowerCase().trim();
+    // Plaid also takes a regular gyro run for a subscription: meals and shopping never count
+    if (!cadence || !key || hidden.has(key) || covered.has(key) || NON_SPEND.includes(s.category) || EVERYDAY.has(s.category)) continue;
+    const last = s.last_amount ?? s.avg_amount;
+    if (!(last > 0)) continue;
+    const variable = s.avg_amount != null && Math.abs(s.avg_amount - last) > Math.max(0.5, last * 0.05);
+    const amount = round(variable ? s.avg_amount : last);
+    covered.add(key);
+    out.push({
+      merchant, category: s.category || 'Other', logo: s.logo, tile_color: s.tile_color, icon: s.icon,
+      account: s.account, mask: s.mask, account_type: s.account_type, account_color: s.account_color,
+      cadence, amount, variable, monthly: round(amount * PER_MONTH[cadence]), lastDate: s.last_date,
+      nextDate: s.next_date || nextChargeDate(s.last_date, cadence, 30), count: null, source: 'plaid',
+    });
+  }
+
+  // 2) Our own detection fills the gaps: banks Plaid has no list for, and charges it didn't catch
   const groups = {};
   for (const r of rows) {
     const key = (r.merchant || '').toLowerCase().trim();
-    if (!key) continue;
+    if (!key || hidden.has(key) || covered.has(key)) continue;
     (groups[key] ||= []).push(r);
   }
 
-  const out = [];
   for (const list of Object.values(groups)) {
     // 1) Same merchant, similar amount (e.g. two different Apple subscriptions are two clusters)
     const found = [];
@@ -195,13 +233,15 @@ export async function recurring(env) {
       const monthly = f.cadence === 'monthly' ? amount : f.cadence === 'weekly' ? amount * 52 / 12 : amount / 12;
       out.push({
         merchant: last.merchant, category: last.category, logo: list.find((r) => r.logo)?.logo || null, tile_color: list.find((r) => r.tile_color)?.tile_color || null, icon: list.find((r) => r.icon)?.icon || null,
+        // the card or account it was last charged to
+        account: last.account, mask: last.mask, account_type: last.account_type, account_color: last.account_color,
         cadence: f.cadence, amount, variable: f.variable, monthly: round(monthly), lastDate: last.date,
         nextDate: nextChargeDate(last.date, f.cadence, f.gap), count: f.charges.length,
       });
     }
   }
   out.sort((a, b) => b.monthly - a.monthly);
-  return { items: out, monthlyTotal: round(out.reduce((s, r) => s + r.monthly, 0)) };
+  return { items: out, monthlyTotal: round(out.reduce((s, r) => s + r.monthly, 0)), hidden: hiddenRows.map((h) => h.merchant) };
 }
 
 // Monthly and yearly charges land on the same day of the month (clamped for short months);
@@ -227,6 +267,9 @@ function amountClusters(list) {
   return clusters.filter((c) => c.length >= 2).map((c) => c.sort((a, b) => (a.date < b.date ? -1 : 1)));
 }
 
+// Everyday spending that repeats by habit, not by subscription
+const EVERYDAY = new Set(['Dining', 'Groceries', 'Shopping']);
+
 function detectCadence(charges, { onlyMonthly = false } = {}) {
   const byDay = [];
   for (const r of charges) if (!byDay.length || byDay[byDay.length - 1].date !== r.date) byDay.push(r);
@@ -245,11 +288,20 @@ function detectCadence(charges, { onlyMonthly = false } = {}) {
   else if (!onlyMonthly && gap >= 350 && gap <= 380) cadence = 'yearly';
   if (!cadence) return null;
 
+  // Only two charges (the brand-new-subscription case): a subscription bills on about the same day each
+  // month, and two same-priced meals or grocery runs a month apart aren't one
+  if (cadence === 'monthly' && byDay.length < 3) {
+    if (EVERYDAY.has(byDay[byDay.length - 1].category)) return null;
+    const diff = Math.abs(Number(byDay[0].date.slice(8)) - Number(byDay[1].date.slice(8)));
+    if (Math.min(diff, 31 - diff) > 3) return null;
+  }
+
   // Timing must be regular, not just a coincidental median
   const regular = gaps.filter((g) => Math.abs(g - gap) <= gap * 0.25).length / gaps.length;
   if (regular < 0.7) return null;
-  // Variable bills: amounts may move, but not wildly
+  // Variable bills: amounts may move, but not wildly, and meals or shopping trips aren't bills
   if (onlyMonthly) {
+    if (EVERYDAY.has(byDay[byDay.length - 1].category)) return null;
     const amts = byDay.map((r) => r.amount);
     const m = median(amts);
     if (amts.some((a) => a > m * 2.5 || a < m * 0.3)) return null;

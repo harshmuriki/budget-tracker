@@ -38,6 +38,16 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS merchant_prefs (merchant TEXT PRIMARY KEY COLLATE NOCASE, hide_logo INTEGER DEFAULT 0, tile_color TEXT)`,
   // Colors you picked for categories, in place of the built-in ones
   `CREATE TABLE IF NOT EXISTS category_colors (category TEXT PRIMARY KEY, color TEXT NOT NULL)`,
+  // Merchants you marked "Not recurring": the Recurring page never lists them
+  `CREATE TABLE IF NOT EXISTS recurring_hidden (merchant TEXT PRIMARY KEY COLLATE NOCASE, hidden_at TEXT)`,
+  // Plaid's own recurring-charge streams (/transactions/recurring/get), outflows only; replaced per item on refresh
+  `CREATE TABLE IF NOT EXISTS plaid_streams (
+    stream_id TEXT PRIMARY KEY, item_id TEXT, account_id TEXT, merchant TEXT, frequency TEXT, avg_amount REAL, last_amount REAL,
+    first_date TEXT, last_date TEXT, next_date TEXT, is_active INTEGER, status TEXT, txn_id TEXT, updated_at TEXT)`,
+  // Credit card statement details from Plaid Liabilities (due date, minimum payment, statement balance)
+  `CREATE TABLE IF NOT EXISTS card_liabilities (
+    account_id TEXT PRIMARY KEY, item_id TEXT, statement_balance REAL, statement_date TEXT, minimum_payment REAL, due_date TEXT,
+    last_payment_amount REAL, last_payment_date TEXT, is_overdue INTEGER, apr REAL, updated_at TEXT)`,
   // Each card's public benefits as looked up on the web (src/research.js): JSON in data, NULL until a lookup succeeds
   `CREATE TABLE IF NOT EXISTS card_perks (account_id TEXT PRIMARY KEY, data TEXT, fetched_at TEXT, error TEXT)`,
 ];
@@ -49,6 +59,12 @@ const MIGRATIONS = [
   // (a roommate's rent share for December that arrives in November). NULL = its own date.
   'ALTER TABLE transactions ADD COLUMN budget_date TEXT',
   'ALTER TABLE accounts ADD COLUMN color TEXT', // a color you picked for the card, NULL = its bank's look
+  // Plaid products this connection still needs your OK for (comma list: investments, liabilities); granted in Link update mode
+  'ALTER TABLE items ADD COLUMN needs_consent TEXT',
+  // products the bank doesn't offer for this connection (comma list), so they aren't asked for again
+  'ALTER TABLE items ADD COLUMN extras_skip TEXT',
+  'ALTER TABLE items ADD COLUMN extras_at TEXT', // when recurring streams / liabilities / investments were last fetched
+  'ALTER TABLE items ADD COLUMN webhook TEXT', // the webhook URL Plaid has for this connection
   // Which saved card (src/cards.js) an account is, when its name doesn't match on its own. NULL = match by name.
   'ALTER TABLE accounts ADD COLUMN card_product TEXT',
 ];
@@ -146,6 +162,7 @@ export const DEFAULT_SETTINGS = {
   largeTxAlerts: '1',
   dailyDigest: '0',
   weeklySummary: '1',
+  dueAlerts: '1', // email 3 days before a card payment is due (needs Plaid Liabilities)
 };
 
 export async function getSettings(db) {

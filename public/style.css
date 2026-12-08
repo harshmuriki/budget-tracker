@@ -262,6 +262,12 @@ aside#side { display: none; }
 .rows a:hover, .rows button.row:hover { background: var(--raised); }
 .rows .grow { flex: 1; min-width: 0; }
 .rows .title { font-weight: 500; }
+/* A Recurring row: the link fills it, the "Not recurring" button sits at the end */
+.rows > .rec-row { padding: 0 8px 0 0; gap: 0; transition: background-color 150ms var(--ease); }
+.rows > .rec-row:hover { background: var(--raised); }
+.rec-row > a { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 12px 12px 12px 20px; min-height: 56px; }
+.rows .rec-row > a:hover, .rows .rec-row > a:active { background: none; }
+.rec-hide { flex: none; color: var(--ink-3); }
 .amount { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .amount.in { color: var(--pos); }
 
@@ -624,6 +630,7 @@ input:focus, select:focus { outline: none; border-color: var(--accent); box-shad
 .pcard .bal { font-family: var(--mono); font-size: 24px; line-height: 28px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .pcard .bottom { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; font-size: 12px; line-height: 16px; }
 .pcard .mask { font-family: var(--mono); letter-spacing: 0.08em; opacity: 0.85; }
+.pcard .due { opacity: 0.85; margin-top: 2px; }
 .pcard .util { height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.25); margin-top: 8px; overflow: hidden; }
 .pcard .util span { display: block; height: 100%; background: rgba(255, 255, 255, 0.9); }
 .pcard.gold { background: linear-gradient(135deg, #d9bd78 0%, #b8974f 55%, #a5853f 100%); color: #2a2110; }
