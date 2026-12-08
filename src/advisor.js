@@ -65,7 +65,12 @@ export async function rankCards(env, purchase) {
   // terms (its exclusions included) instead of against the card's other rules.
   // An "Other"-only rule with no merchant isn't a real bonus category: it's the base rate restated or a conditional
   // "everyday purchases" bonus (a day of the month, an optional setting). Older lookups saved those as rates; skip them.
-  for (const c of cards) if (c.card?.earn) c.card = { ...c.card, earn: c.card.earn.filter((e) => e.merchants?.length || e.categories?.some((x) => x !== 'Other')) };
+  // Hand-kept catalog rules give categories or merchants, not both: fill in the missing fields first.
+  for (const c of cards) if (c.card?.earn) {
+    c.card = { ...c.card, earn: c.card.earn
+      .map((e) => ({ ...e, categories: e.categories || [], merchants: e.merchants || [], note: e.note || '' }))
+      .filter((e) => e.merchants.length || e.categories.some((x) => x !== 'Other')) };
+  }
   const ruleQ = [];
   cards.forEach((c, ci) => (c.card?.earn || []).forEach((e, k) => ruleQ.push({ ci, k, name: `c${ci}r${k}` })));
   const questions = [
