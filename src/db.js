@@ -38,6 +38,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS merchant_prefs (merchant TEXT PRIMARY KEY COLLATE NOCASE, hide_logo INTEGER DEFAULT 0, tile_color TEXT)`,
   // Colors you picked for categories, in place of the built-in ones
   `CREATE TABLE IF NOT EXISTS category_colors (category TEXT PRIMARY KEY, color TEXT NOT NULL)`,
+  // Each card's public benefits as looked up on the web (src/research.js): JSON in data, NULL until a lookup succeeds
+  `CREATE TABLE IF NOT EXISTS card_perks (account_id TEXT PRIMARY KEY, data TEXT, fetched_at TEXT, error TEXT)`,
 ];
 // Columns added after a table first shipped
 const MIGRATIONS = [
@@ -47,6 +49,8 @@ const MIGRATIONS = [
   // (a roommate's rent share for December that arrives in November). NULL = its own date.
   'ALTER TABLE transactions ADD COLUMN budget_date TEXT',
   'ALTER TABLE accounts ADD COLUMN color TEXT', // a color you picked for the card, NULL = its bank's look
+  // Which saved card (src/cards.js) an account is, when its name doesn't match on its own. NULL = match by name.
+  'ALTER TABLE accounts ADD COLUMN card_product TEXT',
 ];
 
 // A color from the browser: '#rrggbb' or nothing
