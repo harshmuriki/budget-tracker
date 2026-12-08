@@ -785,9 +785,9 @@ const acctChip = (t) => (t.account ? `<span class="chip-acct"><span class="mini-
 
 function txRow(t, { showDate = false, withYear } = {}) {
   return `<button class="row" data-id="${esc(t.id)}">${tile(t)}
-    <span class="grow"><span class="title ellipsis" style="display:block">${esc(nice(t.merchant || t.name))}${t.pending ? '<span class="tag">pending</span>' : ''}</span>
+    <span class="grow"><span class="title ellipsis" style="display:block">${esc(nice(t.merchant || t.name))}${t.pending ? '<span class="tag">pending</span>' : ''}${t.refunded_on ? '<span class="tag">refunded</span>' : ''}</span>
       ${txMeta(t, showDate, withYear)}</span>
-    <span class="amount ${t.amount < 0 ? 'in' : ''}">${txAmt(t.amount)}</span></button>`;
+    <span class="amount ${t.amount < 0 ? 'in' : ''}${t.refunded_on ? ' refunded' : ''}">${txAmt(t.amount)}</span></button>`;
 }
 
 // What's left in the Living budget, spread over the rest of the month (today included).
@@ -1707,7 +1707,7 @@ function editTx(t, cats, done) {
   if (!countMonths.includes(countIn)) countMonths.push(countIn);
   const s = openSheet(`
     <div class="sheet-head">${tile(t)}<div class="grow"><div class="title ellipsis">${esc(name)}</div>
-      <div class="meta">${esc(dayLabel(t.date, true))} · ${esc(t.account)} ····${esc(t.mask)}${t.pending ? ' · pending' : ''}${t.paid_now ? ' · paid from your bank right away' : ''}</div></div>
+      <div class="meta">${esc(dayLabel(t.date, true))} · ${esc(t.account)} ····${esc(t.mask)}${t.pending ? ' · pending' : ''}${t.paid_now ? ' · paid from your bank right away' : ''}${t.refunded_on ? ` · refunded ${esc(dayLabel(t.refunded_on, true))}` : ''}</div></div>
       <div class="amount ${t.amount < 0 ? 'in' : ''}" style="font-size:17px">${txAmt(t.amount)}</div></div>
     ${t.name && t.name !== t.merchant ? `<div class="meta" style="margin-top:8px">${esc(t.name)}</div>` : ''}
     <div class="sheet-label">Category</div>
