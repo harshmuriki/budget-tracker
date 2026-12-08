@@ -146,11 +146,12 @@ export async function ensureSchema(db) {
   }
   // Once: Zelle notes sort roommates' shares of rent and bills into Bills, and a note naming
   // a whole month ("12.01.26 - 12.31.26 Rent") makes the payment count in that month
-  const memos = await db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('memoRules', '1')").run();
+  // (run again as memoRules2 once notes after "REF #", the Wells Fargo format, were understood)
+  const memos = await db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('memoRules2', '1')").run();
   if (memos.meta.changes) {
     const rules = await all(db, 'SELECT pattern, category FROM rules');
     const rows = await all(db, `SELECT id, date, name, merchant, category, user_category, budget_date, plaid_category, plaid_detailed
-      FROM transactions WHERE name LIKE '% for "%'`);
+      FROM transactions WHERE name LIKE '% for "%' OR name LIKE '%REF #%'`);
     const stmts = [];
     for (const r of rows) {
       if (!r.user_category && r.category === P2P) {
