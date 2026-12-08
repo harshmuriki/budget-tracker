@@ -47,6 +47,8 @@ plaid-test/        the original card-link test (local only)
 
 Amounts follow Plaid: **positive means money out** and negative means money in (refunds, payments, income). Spending leaves out the `Income` and `Transfer` categories, so card payments and transfers between your own accounts are not double counted.
 
+Driving your own car has its own **Car** category and group in the Living budget: gas, parking, tolls, service and repairs, and car insurance (other insurance, like renter's, stays a bill). Rides, transit and scooters stay under **Transport**, and a car loan under **Loans**.
+
 Transfers that are really spending do count, in the Living budget. Zelle, Venmo and other payments with people go under **Zelle & Venmo**, in both directions, so what friends pay you back offsets what you spent. Cash withdrawals and wires out go under **Other**. These stay in `Transfer` and don't count:
 
 - card payments
