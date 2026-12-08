@@ -200,6 +200,23 @@ export async function pairTransactions(db) {
     db.prepare(`UPDATE transactions SET refund_of = NULL WHERE refund_of IS NOT NULL AND EXISTS (
         SELECT 1 FROM transactions o WHERE o.refund_of = transactions.refund_of AND o.rowid < transactions.rowid)`),
     db.prepare('UPDATE transactions SET refund_of = NULL WHERE refund_of IS NOT NULL AND refund_of NOT IN (SELECT id FROM transactions)'),
+    // Card payments from your bank: money out of a bank account for exactly a payment one of your cards received
+    // (a Transfer), at most 3 days apart. Both sides are then Transfers, so the bank side ("BILT CARD HOUSING")
+    // doesn't count as spending on top of the charges it paid for. Each card payment takes one bank row.
+    db.prepare(`UPDATE transactions AS b SET funds = (
+        SELECT c.id FROM transactions c JOIN accounts ca ON ca.account_id = c.account_id
+        WHERE ca.type = 'credit' AND c.account_id <> b.account_id AND c.pending = 0 AND c.amount < 0
+          AND c.category = 'Transfer' AND c.refund_of IS NULL
+          AND ROUND(c.amount, 2) = -ROUND(b.amount, 2) AND ABS(julianday(c.date) - julianday(b.date)) <= 3
+          AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.funds = c.id)
+        ORDER BY c.date, c.id LIMIT 1)
+      WHERE b.amount > 0 AND b.pending = 0 AND b.funds IS NULL
+        AND b.account_id IN (SELECT account_id FROM accounts WHERE type = 'depository')`),
+    db.prepare(`UPDATE transactions SET funds = NULL WHERE funds IS NOT NULL AND EXISTS (
+        SELECT 1 FROM transactions o WHERE o.funds = transactions.funds AND o.rowid < transactions.rowid)`),
+    db.prepare('UPDATE transactions SET funds = NULL WHERE funds IS NOT NULL AND funds NOT IN (SELECT id FROM transactions)'),
+    db.prepare("UPDATE transactions SET category = 'Transfer' WHERE funds IS NOT NULL AND user_category = 0 AND category <> 'Transfer'"),
+
     // a refund counts against the same category as its charge, so they cancel (unless you picked one yourself)
     db.prepare(`UPDATE transactions SET category = (SELECT c.category FROM transactions c WHERE c.id = transactions.refund_of)
       WHERE refund_of IS NOT NULL AND user_category = 0
