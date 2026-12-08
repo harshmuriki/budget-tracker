@@ -14,6 +14,7 @@ Everything runs on free tiers:
 | App, database, scheduled sync | Cloudflare Workers + D1 | 100k requests/day, 5 GB database |
 | Sign-in | Cloudflare Access (Zero Trust Free) | 50 users |
 | Email | Resend | 3,000 emails/month |
+| Which card? (optional) | OpenAI API | Not free: well under a cent per question |
 
 ## What it does
 
@@ -22,6 +23,7 @@ Everything runs on free tiers:
 - **Activity:** every transaction, with search, category, date range (presets or a custom range) and sorting. A chart sums up what's in view. Every filter is in the URL, so Back and Forward work. Tap a transaction to change its category, optionally for every purchase from that merchant.
 - **Recurring:** subscriptions and bills on a calendar, with the next expected charge.
 - **Accounts:** balances, connection status and a reconnect button.
+- **Which card?:** say what you're buying and get your cards ranked best to worst, from each card's public benefits, looked up on the web every 30 days (or with **Look up perks**). Uses the OpenAI API.
 - **Invest:** positions, contributions and a value-over-time chart, rebuilt from the brokerage's transaction history.
 - **Email:** at 80% and 100% of a budget, for large charges (default over $200), a Monday weekly summary and an optional daily digest.
 - **Sync:** every 2 hours on the server, whenever you open the app and the data is over 30 minutes old, or with the Sync button.
@@ -36,6 +38,9 @@ src/insights.js    overview math, budgets, recurring-charge detection, investmen
 src/email.js       budget and large-charge alerts, daily and weekly summaries (Resend)
 src/categories.js  Plaid category -> app category, budgets and groups
 src/names.js       cleaning up raw bank descriptions
+src/research.js    looks up each card's public benefits on the web (OpenAI web search)
+src/cards.js       hand-kept card perks, the fallback when a lookup fails
+src/advisor.js     Which card?: ranks your cards for a purchase with an OpenAI model
 scripts/           import_items.py (reuse existing Plaid connections), wrangler.ps1, make-icons.ps1
 plaid-test/        the original card-link test (local only)
 ```
@@ -143,6 +148,16 @@ Once these are set the app shows **Sign in with Pocket ID** and no longer accept
 3. In the app, go to **Settings**, then **Send test**.
 
 Without your own domain, Resend only delivers to the address you signed up with. That's fine for personal alerts.
+
+### Which card?
+
+1. Create an API key at https://platform.openai.com/api-keys (API usage is billed separately from a ChatGPT subscription).
+2. Set it:
+   ```powershell
+   .\scripts\wrangler.ps1 secret put OPENAI_API_KEY
+   ```
+
+Card benefits are looked up on the web: for each credit card, OpenAI searches the public pages (mostly the issuer's own) and returns earn rates, credits, fees and perks with the links it used, which the page shows under each card. The daily job re-checks a card every 30 days, and a new card gets looked up the next morning; **Look up perks** does it right away. Each lookup costs a few cents per card. If a lookup fails, the hand-kept list in `src/cards.js` is used. A question sends those perks and what you typed to OpenAI, never balances or transactions (only how past purchases at a merchant you named were categorized). Card-linked offers such as Amex Offers need your bank login, so they're not included. To use another model, set `OPENAI_MODEL` (default `gpt-5-mini`).
 
 ### On your iPhone
 

@@ -5,6 +5,9 @@ import { plaidWebhook, ensureWebhooks, webhookUrl } from './webhooks.js';
 import { overview, recurring, categoryAverages, netWorth, monthlyTotals, investments, investmentHistory } from './insights.js';
 import { checkAlerts, sendSummary, sendEmail, isMondayLocal } from './email.js';
 import { CATEGORIES, NON_SPEND, BUDGET_KEYS, BUCKETS, GROUPS } from './categories.js';
+import { CARD_CATALOG, catalogChoices } from './cards.js';
+import { yourCards, rankCards } from './advisor.js';
+import { refreshPerks } from './research.js';
 import { oidcEnabled, sessionUser, handleAuth } from './oidc.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -244,8 +247,28 @@ route('PATCH', '/api/accounts/:id', async (env, req, url, params) => {
   if ('hidden' in body) stmts.push(env.DB.prepare('UPDATE accounts SET hidden=? WHERE account_id=?').bind(body.hidden ? 1 : 0, params.id));
   // color: '#rrggbb' for your own card color, null to go back to the bank's look
   if ('color' in body) stmts.push(env.DB.prepare('UPDATE accounts SET color=? WHERE account_id=?').bind(hexColor(body.color), params.id));
+  // card_product: which saved card this is (src/cards.js), null to match by name again
+  if ('card_product' in body) {
+    const id = CARD_CATALOG.some((c) => c.id === body.card_product) ? body.card_product : null;
+    stmts.push(env.DB.prepare('UPDATE accounts SET card_product=? WHERE account_id=?').bind(id, params.id));
+  }
   if (stmts.length) await env.DB.batch(stmts);
   return { ok: true };
+});
+
+// ---------- Which card? ----------
+// Your cards with their saved perks, and every saved card (to fix a card that didn't match by name)
+route('GET', '/api/cards', async (env) => ({ cards: await yourCards(env.DB), catalog: catalogChoices() }));
+route('POST', '/api/cards/rank', async (env, req) => {
+  const { purchase } = await req.json();
+  try { return await rankCards(env, purchase); } catch (e) { return json({ error: e.message }, 400); }
+});
+// Look your cards' public benefits up on the web again (all of them, or { account_id } for one); takes up to a minute
+route('POST', '/api/cards/refresh', async (env, req) => {
+  const { account_id } = await req.json().catch(() => ({}));
+  if (!env.OPENAI_API_KEY) return json({ error: 'Add OPENAI_API_KEY to look up card perks' }, 400);
+  const report = await refreshPerks(env, { accountIds: account_id ? [account_id] : null });
+  return { report, cards: await yourCards(env.DB) };
 });
 
 // ---------- Category colors ----------
@@ -419,6 +442,8 @@ export default {
         const s = await getSettings(env.DB);
         if (s.dailyDigest === '1') await sendSummary(env, 'daily').catch((e) => console.error('daily', e));
         if (s.weeklySummary === '1' && isMondayLocal(env)) await sendSummary(env, 'weekly').catch((e) => console.error('weekly', e));
+        // Card perks: look up any card not checked in the last 30 days (new cards get their first lookup here too)
+        if (env.OPENAI_API_KEY) await refreshPerks(env, { onlyStale: true }).catch((e) => console.error('card perks', e));
       }
     })());
   },

@@ -41,6 +41,7 @@ const ICONS = {
   budgets: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
   recurring: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
   accounts: '<rect width="20" height="14" x="2" y="5" rx="2"/><path d="M2 10h20"/>',
+  cards: '<rect width="20" height="14" x="2" y="5" rx="2"/><path d="m8 12 2.5 2.5L16 9"/>',
   settings: '<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
   left: '<path d="m15 18-6-6 6-6"/>',
   right: '<path d="m9 18 6-6-6-6"/>',
@@ -273,6 +274,7 @@ const NAV = [
   ['budgets', 'Budgets', '#/budgets'],
   ['recurring', 'Recurring', '#/recurring'],
   ['accounts', 'Accounts', '#/accounts'],
+  ['cards', 'Which card?', '#/cards'],
   ['investments', 'Investments', '#/investments'],
 ];
 function renderNav(active) {
@@ -285,7 +287,7 @@ function renderNav(active) {
   const tab = ([k, label, href]) => `<a href="${href}" class="${k === active ? 'on' : ''}" ${k === active ? 'aria-current="page"' : ''}>${icon(k)}<span>${label}</span></a>`;
   const hubOn = HUB.find(([k]) => k === active);
   tabs.innerHTML = [TABS[0], TABS[1]].map(tab).join('')
-    + `<button type="button" id="hub-tab" class="hub ${hubOn ? 'on' : ''}" aria-haspopup="menu" aria-expanded="false" aria-label="${hubOn ? `${hubOn[1]}, choose a page` : 'Activity, Recurring, Accounts'}">
+    + `<button type="button" id="hub-tab" class="hub ${hubOn ? 'on' : ''}" aria-haspopup="menu" aria-expanded="false" aria-label="${hubOn ? `${hubOn[1]}, choose a page` : 'Activity, Recurring, Accounts, Which card?'}">
         <span class="hub-btn">${icon(hubOn ? hubOn[0] : 'grid')}</span><span>${hubOn ? hubOn[1] : 'Browse'}</span></button>`
     + [TABS[2], TABS[3]].map(tab).join('');
   document.getElementById('hub-tab').onclick = () => toggleHub(active);
@@ -303,6 +305,7 @@ const HUB = [
   ['activity', 'Activity', '#/activity', 'Every transaction'],
   ['recurring', 'Recurring', '#/recurring', 'Subscriptions and bills'],
   ['accounts', 'Accounts', '#/accounts', 'Cards and balances'],
+  ['cards', 'Which card?', '#/cards', 'Best card for a purchase'],
 ];
 
 /** The center button's chooser: three big tiles that rise above the tab bar. */
@@ -2019,6 +2022,104 @@ function paymentCard(a, inst) {
   </div>`;
 }
 
+// ================= Which card? =================
+// You say what you're buying; an OpenAI model ranks your cards from their saved perks (src/cards.js)
+async function renderCards() {
+  renderNav('cards');
+  const { cards, catalog } = await api('/api/cards');
+  const unitMark = (c) => (/cash/i.test(c.unit || '') ? '%' : 'x');
+  const perkLine = (c, e) => `${e.rate}${unitMark(c)} · ${esc(e.note)}`;
+  const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
+  // Each card's perks, with where they came from: the last web lookup, or the hand-kept list
+  const cardRows = (list) => list.map((a) => {
+    const c = a.card;
+    const from = a.perks_from === 'web' ? `Looked up ${esc(shortDate(a.checked_at.slice(0, 10)))}`
+      : a.perks_from === 'saved' ? 'Saved by hand, not looked up yet' : '';
+    return `<div class="card-perks">
+      <span class="grow" style="min-width:0">
+        <span class="acct-name"><span class="ellipsis title">${esc(a.name)}</span><span class="muted mono">····${esc(a.mask)}</span></span>
+        ${c ? `<span class="meta" style="display:block">${esc(c.issuer)} · ${c.annualFee ? `${fmt(c.annualFee)} a year` : 'no annual fee'}${c.foreignFee ? ' · foreign fees' : ''} · ${c.base ?? 1}${unitMark(c)} on everything else</span>
+          <ul class="perks small">${c.earn.map((e) => `<li>${perkLine(c, e)}</li>`).join('')}${c.perks.map((p) => `<li class="sec">${esc(p)}</li>`).join('')}</ul>
+          <span class="meta" style="display:block;margin-top:6px">${from}${c.sources?.length ? ` · ${c.sources.map((u) => `<a class="src" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(host(u))}</a>`).join(', ')}` : ''}</span>`
+        : `<span class="meta" style="display:block">${a.type === 'credit' ? 'No perks yet: tap Look up perks' : 'Debit card · no rewards'}</span>`}
+        ${a.lookup_error ? `<span class="meta neg" style="display:block">Last lookup failed: ${esc(a.lookup_error)}</span>` : ''}
+      </span>
+      ${a.type === 'credit' && a.perks_from !== 'web' ? `<button class="btn quiet" id="m-${esc(a.account_id)}" data-match="${esc(a.account_id)}">${c ? 'Change' : 'Pick card'}</button>` : ''}
+    </div>`;
+  }).join('');
+
+  $app.innerHTML = `${pageHead('Which card?', { sub: 'Say what you’re buying and get your cards from best to worst' })}
+    <form id="ask" class="ask fade-in">
+      <label class="search">${icon('search')}<input id="purchase" type="text" maxlength="300" placeholder="What are you buying?" aria-label="What are you buying?" autocomplete="off" enterkeyhint="go"></label>
+      <button class="btn" type="submit">Ask</button>
+    </form>
+    <div id="answer"></div>
+
+    <div class="section-title row-title"><span>Your cards</span><button class="btn quiet" id="lookup" type="button">${icon('sync')}Look up perks</button></div>
+    <section class="card"><div class="rows" id="card-rows">${cardRows(cards)}</div></section>
+    <p class="small muted">Perks come from each card’s public pages, looked up on the web every 30 days or when you tap Look up perks. Card-linked offers (Amex Offers and the like) need your bank login, so they aren’t included.</p>`;
+
+  // Look every card up on the web again (about half a minute)
+  document.getElementById('lookup').onclick = async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true; b.lastChild.textContent = 'Looking up…';
+    try {
+      const r = await api('/api/cards/refresh', { method: 'POST', body: {} });
+      cards.splice(0, cards.length, ...r.cards);
+      document.getElementById('card-rows').innerHTML = cardRows(cards);
+      wireMatch();
+      const failed = r.report.filter((x) => !x.ok).length;
+      toast(failed ? `${failed} card${failed > 1 ? 's' : ''} couldn’t be looked up` : 'Card perks updated');
+    } catch (err) { if (err.message !== 'Wrong password') toast(err.message); }
+    finally { b.disabled = false; b.lastChild.textContent = 'Look up perks'; }
+  };
+
+  const input = document.getElementById('purchase');
+  input.focus({ preventScroll: true });
+  document.getElementById('ask').onsubmit = async (e) => {
+    e.preventDefault();
+    const purchase = input.value.trim();
+    if (!purchase) return;
+    const out = document.getElementById('answer');
+    const btn = e.submitter || document.querySelector('#ask .btn');
+    btn.disabled = true;
+    out.innerHTML = `<section class="card"><div class="rows">${cards.map(() => '<div><span class="skel grow"></span></div>').join('')}</div></section>`;
+    try {
+      const r = await api('/api/cards/rank', { method: 'POST', body: { purchase } });
+      out.innerHTML = `<div class="section-title">${esc(r.category || purchase)}</div>
+        <section class="card"><ol class="rows ranked">
+          ${r.ranking.map((c, i) => `<li class="${i === 0 ? 'best' : ''}">
+            <span class="rank mono">${i + 1}</span>
+            <span class="grow" style="min-width:0">
+              <span class="acct-name"><span class="ellipsis title">${esc(c.name)}</span><span class="muted mono">····${esc(c.mask)}</span></span>
+              <span class="small" style="display:block">${esc(c.reason)}</span>
+              ${c.caveats ? `<span class="meta" style="display:block">${esc(c.caveats)}</span>` : ''}
+            </span>
+            <span class="value"><b>${esc(c.value_text)}</b>${c.value_pct ? `<span class="meta">~${esc(String(+c.value_pct.toFixed(2)))}% back</span>` : ''}</span>
+          </li>`).join('')}
+        </ol></section>
+        <p class="small muted">From your cards’ looked-up perks${r.updated ? `, checked ${esc(monthName(r.updated))}` : ''}.</p>`;
+    } catch (err) {
+      out.innerHTML = '';
+      if (err.message !== 'Wrong password') toast(err.message);
+    } finally { btn.disabled = false; }
+  };
+
+  // A card that didn't match its saved perks by name: pick which card it is
+  const wireMatch = () => $app.querySelectorAll('[data-match]').forEach((b) => (b.onclick = () => {
+    const a = cards.find((x) => x.account_id === b.dataset.match);
+    openMenu(b, {
+      title: `Which card is ${a.name}?`,
+      options: [{ value: '', label: 'Match by name' }, 'sep', ...catalog.map((c) => ({ value: c.id, label: c.name }))],
+      selected: a.card_product || '',
+      onPick: async (v) => {
+        try { await api(`/api/accounts/${encodeURIComponent(a.account_id)}`, { method: 'PATCH', body: { card_product: v || null } }); route(); } catch (e) { toast(e.message); }
+      },
+    });
+  }));
+  wireMatch();
+}
+
 async function renderAccounts() {
   renderNav('accounts');
   const { items, accounts, holdings, netWorth } = await api('/api/accounts');
@@ -2425,6 +2526,7 @@ async function route() {
     else if (path === '/budgets') await renderBudgets();
     else if (path === '/recurring') await renderRecurring();
     else if (path === '/accounts') await renderAccounts();
+    else if (path === '/cards') await renderCards();
     else if (path === '/investments') await renderInvestments();
     else if (path === '/settings') await renderSettings();
     else await renderOverview();

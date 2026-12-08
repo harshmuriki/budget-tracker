@@ -48,6 +48,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS card_liabilities (
     account_id TEXT PRIMARY KEY, item_id TEXT, statement_balance REAL, statement_date TEXT, minimum_payment REAL, due_date TEXT,
     last_payment_amount REAL, last_payment_date TEXT, is_overdue INTEGER, apr REAL, updated_at TEXT)`,
+  // Each card's public benefits as looked up on the web (src/research.js): JSON in data, NULL until a lookup succeeds
+  `CREATE TABLE IF NOT EXISTS card_perks (account_id TEXT PRIMARY KEY, data TEXT, fetched_at TEXT, error TEXT)`,
 ];
 // Columns added after a table first shipped
 const MIGRATIONS = [
@@ -63,6 +65,8 @@ const MIGRATIONS = [
   'ALTER TABLE items ADD COLUMN extras_skip TEXT',
   'ALTER TABLE items ADD COLUMN extras_at TEXT', // when recurring streams / liabilities / investments were last fetched
   'ALTER TABLE items ADD COLUMN webhook TEXT', // the webhook URL Plaid has for this connection
+  // Which saved card (src/cards.js) an account is, when its name doesn't match on its own. NULL = match by name.
+  'ALTER TABLE accounts ADD COLUMN card_product TEXT',
 ];
 
 // A color from the browser: '#rrggbb' or nothing
