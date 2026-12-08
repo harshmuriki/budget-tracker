@@ -113,8 +113,12 @@ export async function sessionUser(req, env) {
   return s && allowedEmails(env).includes(s.email) ? s.email : null;
 }
 
-// Where to land after signing in: only an in-app hash route, never another site
-const safeNext = (v) => (/^#\/[\w\-/?=&%.]*$/.test(v || '') ? v : '#/');
+// Where to land after signing in: only an in-app path, never another site (no // or backslash).
+// Old links carried a #/ route; those become the same path.
+const safeNext = (v) => {
+  const p = String(v || '').replace(/^#(?=\/)/, '');
+  return /^\/(?!\/)[\w\-/?=&%.+:]*$/.test(p) ? p : '/';
+};
 
 function page(status, title, text) {
   const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -164,7 +168,7 @@ export async function handleAuth(req, env, url) {
         return page(403, 'Not allowed', `${email || 'This Pocket ID account'} isn't on Budget's list of allowed emails (ALLOWED_EMAILS).`);
       }
       const session = await seal(env, { email, exp: Date.now() + SESSION_DAYS * 864e5 });
-      const headers = new Headers({ Location: `/${flow.next}`, 'Cache-Control': 'no-store' });
+      const headers = new Headers({ Location: flow.next, 'Cache-Control': 'no-store' });
       headers.append('Set-Cookie', setCookie(url, 'budget_session', session, SESSION_DAYS * 86400));
       headers.append('Set-Cookie', setCookie(url, 'budget_oidc', '', 0));
       return new Response(null, { status: 302, headers });

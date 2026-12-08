@@ -269,19 +269,19 @@ const state = { month: null, cat: '', q: '', lastSync: null };
 
 // ================= navigation =================
 const NAV = [
-  ['overview', 'Overview', '#/'],
-  ['activity', 'Activity', '#/activity'],
-  ['budgets', 'Budgets', '#/budgets'],
-  ['recurring', 'Recurring', '#/recurring'],
-  ['accounts', 'Accounts', '#/accounts'],
-  ['cards', 'Which card?', '#/cards'],
-  ['investments', 'Investments', '#/investments'],
+  ['overview', 'Overview', '/'],
+  ['activity', 'Activity', '/activity'],
+  ['budgets', 'Budgets', '/budgets'],
+  ['recurring', 'Recurring', '/recurring'],
+  ['accounts', 'Accounts', '/accounts'],
+  ['cards', 'Which card?', '/cards'],
+  ['investments', 'Investments', '/investments'],
 ];
 function renderNav(active) {
   const side = document.getElementById('side');
   const tabs = document.getElementById('tabs');
   side.hidden = false; tabs.hidden = false;
-  side.querySelector('.side-nav').innerHTML = [...NAV, ['settings', 'Settings', '#/settings']]
+  side.querySelector('.side-nav').innerHTML = [...NAV, ['settings', 'Settings', '/settings']]
     .map(([k, label, href]) => `<a href="${href}" class="${k === active ? 'on' : ''}" ${k === active ? 'aria-current="page"' : ''}>${icon(k)}${label}</a>`).join('');
   // iPhone: Overview, Budgets, the center chooser (Activity, Recurring, Accounts), Investments, Settings
   const tab = ([k, label, href]) => `<a href="${href}" class="${k === active ? 'on' : ''}" ${k === active ? 'aria-current="page"' : ''}>${icon(k)}<span>${label}</span></a>`;
@@ -296,16 +296,16 @@ function renderNav(active) {
 }
 
 const TABS = [
-  ['overview', 'Overview', '#/'],
-  ['budgets', 'Budgets', '#/budgets'],
-  ['investments', 'Invest', '#/investments'],
-  ['settings', 'Settings', '#/settings'],
+  ['overview', 'Overview', '/'],
+  ['budgets', 'Budgets', '/budgets'],
+  ['investments', 'Invest', '/investments'],
+  ['settings', 'Settings', '/settings'],
 ];
 const HUB = [
-  ['activity', 'Activity', '#/activity', 'Every transaction'],
-  ['recurring', 'Recurring', '#/recurring', 'Subscriptions and bills'],
-  ['accounts', 'Accounts', '#/accounts', 'Cards and balances'],
-  ['cards', 'Which card?', '#/cards', 'Best card for a purchase'],
+  ['activity', 'Activity', '/activity', 'Every transaction'],
+  ['recurring', 'Recurring', '/recurring', 'Subscriptions and bills'],
+  ['accounts', 'Accounts', '/accounts', 'Cards and balances'],
+  ['cards', 'Which card?', '/cards', 'Best card for a purchase'],
 ];
 
 /** The center button's chooser: three big tiles that rise above the tab bar. */
@@ -355,7 +355,7 @@ function incomeCard(ov) {
   const compare = ov.prevIncome
     ? (ov.isCurrent ? `${fmt(ov.prevIncome)} in all of ${prevName}` : `<b class="${diff >= 0 ? 'pos' : 'neg'}">${fmt(Math.abs(diff))} ${diff >= 0 ? 'more' : 'less'}</b> than ${prevName}`)
     : ov.avgIncome ? `Usually ${fmt(ov.avgIncome)} a month` : '';
-  const deposits = `#/activity?cat=Income&month=${ov.month}`;
+  const deposits = `/activity?cat=Income&month=${ov.month}`;
 
   // How the month's expected income is planned: Living, Bills and what's left to save (as on Budgets)
   const expected = ov.plannedIncome || ov.avgIncome || ov.prevIncome || 0;
@@ -374,7 +374,7 @@ function incomeCard(ov) {
       <div class="bi-key small sec"><span><i style="background:#7c9cff"></i>Living ${fmt(lv)}</span><span><i style="background:#c9a24a"></i>Bills ${fmt(bl)}</span>
         <span class="${save >= 0 ? '' : 'neg'}"><i style="background:color-mix(in srgb, var(--pos) 55%, transparent)"></i>${save >= 0 ? `Left to save ${fmt(save)}` : `Budgets exceed income by ${fmt(-save)}`}</span></div>
       <div class="meta inc-note">${ov.income >= expected ? 'All of it is in' : `${fmt(ov.income)} in so far${next && ov.isCurrent ? ` · paycheck around ${esc(shortDay(next.expectedDate))}` : ''}`}
-        · ${ov.plannedIncome ? '<a href="#/budgets">change</a>' : 'your usual income · <a href="#/budgets">set yours</a>'}</div>`;
+        · ${ov.plannedIncome ? '<a href="/budgets">change</a>' : 'your usual income · <a href="/budgets">set yours</a>'}</div>`;
 
   // Living pace in one bar: Living spending fills it, a tick marks the pace for today
   // (the Living budget spread evenly over the month), and anything past the tick is striped red
@@ -410,10 +410,10 @@ function incomeCard(ov) {
       ${pace}
     </div>
     ${ov.incomeSources.length || (ov.expectedIncome || []).length ? `<div class="rows">${ov.incomeSources.map((r) => `
-      <a href="#/activity?merchant=${encodeURIComponent(r.merchant)}">${tile(r)}
+      <a href="/activity?merchant=${encodeURIComponent(r.merchant)}">${tile(r)}
         <span class="grow ellipsis">${esc(nice(r.merchant))}<span class="meta" style="display:block">${r.n} deposit${r.n > 1 ? 's' : ''} · last ${esc(shortDay(r.lastDate))}</span></span>
         <span class="amount in">+${fmt(r.amount)}</span></a>`).join('')}${(ov.expectedIncome || []).map((r) => `
-      <a href="#/activity?merchant=${encodeURIComponent(r.merchant)}" class="expected-row">${tile(r)}
+      <a href="/activity?merchant=${encodeURIComponent(r.merchant)}" class="expected-row">${tile(r)}
         <span class="grow ellipsis">${esc(nice(r.merchant))}<span class="meta" style="display:block">Expected around ${esc(shortDay(r.expectedDate))} · like last month</span></span>
         <span class="amount muted">~${fmt(r.amount)}</span></a>`).join('')}</div>`
       : `<div class="card-foot small muted" style="padding-top:0">No income yet ${ov.isCurrent ? 'this month' : `in ${esc(monthLong)}`}</div>`}
@@ -530,7 +530,7 @@ function renderLogin(mode) {
   document.getElementById('tabs').hidden = true;
   document.getElementById('side').hidden = true;
   if (mode === 'oidc') {
-    const signIn = `/auth/login?next=${encodeURIComponent(location.hash || '#/')}`;
+    const signIn = `/auth/login?next=${encodeURIComponent(location.pathname + location.search)}`;
     // straight to Pocket ID, except right after you signed out (else it would sign you back in)
     let signedOut = false;
     try { signedOut = sessionStorage.getItem('signed-out') === '1'; } catch { /* no storage */ }
@@ -550,7 +550,7 @@ function renderLogin(mode) {
   document.getElementById('login').onsubmit = async (e) => {
     e.preventDefault();
     store.set('pw', document.getElementById('pw').value);
-    try { await api('/api/settings'); location.hash = '#/'; route(); }
+    try { await api('/api/settings'); history.replaceState(null, '', '/'); route(); }
     catch (err) { document.getElementById('err').textContent = err.message; }
   };
 }
@@ -684,7 +684,7 @@ function budgetBlock(b, ov) {
   const left = b.limit - b.spent;
   const pct = Math.max(0, Math.round((b.spent / b.limit) * 100));
   // Everything links to Activity for this month: the block to the whole budget, each row to its group or category
-  const activity = (cat) => `#/activity?cat=${encodeURIComponent(cat)}&month=${ov.month}`;
+  const activity = (cat) => `/activity?cat=${encodeURIComponent(cat)}&month=${ov.month}`;
   const kidRow = (k) => {
     const r = k.limit ? k.spent / k.limit : 0;
     const over = k.limit && k.spent > k.limit;
@@ -711,10 +711,10 @@ function budgetRow(g, ov) {
   const pct = g.limit ? g.spent / g.limit : 0;
   const gdot = `<span class="dot" style="background:${g.color}"></span>`;
   if (!g.limit) {
-    return `<a href="#/budgets">${gdot}<span class="grow">${esc(g.key)}<span class="meta" style="display:block">${esc(g.cats.map((c) => c.category).join(', '))}</span></span><span class="amount">${fmt(g.spent)}</span></a>`;
+    return `<a href="/budgets">${gdot}<span class="grow">${esc(g.key)}<span class="meta" style="display:block">${esc(g.cats.map((c) => c.category).join(', '))}</span></span><span class="amount">${fmt(g.spent)}</span></a>`;
   }
   const status = pct >= 1 ? `<span class="neg">${fmt(g.spent - g.limit)} over</span>` : `${fmt(g.limit - g.spent)} left`;
-  return `<a href="#/budgets" class="budget-row">
+  return `<a href="/budgets" class="budget-row">
     <div class="top"><span class="name">${gdot}${esc(g.key)}</span>
       <span class="amount">${fmt(g.spent)} <span class="muted">/ ${fmt(g.limit)}</span></span></div>
     ${splitBar(g)}
@@ -813,7 +813,7 @@ function heroBudgets(ov) {
   return `<ul class="hero-budgets">${bs.map((b) => {
     const over = b.spent > b.limit;
     const w = Math.max(0, Math.min(b.spent / b.limit, 1)) * 100;
-    return `<li><a href="#/activity?cat=${encodeURIComponent(`bucket:${b.key}`)}&month=${ov.month}" aria-label="${esc(b.key)}: ${fmt(b.spent)} of ${fmt(b.limit)}">
+    return `<li><a href="/activity?cat=${encodeURIComponent(`bucket:${b.key}`)}&month=${ov.month}" aria-label="${esc(b.key)}: ${fmt(b.spent)} of ${fmt(b.limit)}">
       <span class="hb-name"><span class="dot" style="background:${b.color}"></span>${esc(b.key)}</span>
       <span class="hb-bar"><span style="width:${w}%;background:${over ? 'var(--neg)' : b.color}"></span></span>
       <span class="knum"><b class="${over ? 'neg' : ''}">${fmt(b.spent)}</b> / ${fmt(b.limit)}</span></a></li>`;
@@ -848,7 +848,7 @@ async function renderOverview() {
   $app.innerHTML = `
     ${monthBar(ov)}
     ${broken.map((i) => `<div class="notice">${icon('alert')}<div class="grow"><b style="font-weight:500">${esc(i.institution)}</b> needs to reconnect
-      <div class="meta">${esc(i.last_error || i.status)}</div></div><a class="btn secondary" href="#/accounts">Fix</a></div>`).join('')}
+      <div class="meta">${esc(i.last_error || i.status)}</div></div><a class="btn secondary" href="/accounts">Fix</a></div>`).join('')}
 
     <div class="grid two fade-in">
       <div class="stack">
@@ -868,7 +868,7 @@ async function renderOverview() {
         ${incomeCard(ov)}
 
         <section class="card tint-violet">
-          <div class="card-head"><h2>Budgets</h2><a href="#/budgets">${budgeted.length ? 'Edit' : 'Set up'}</a></div>
+          <div class="card-head"><h2>Budgets</h2><a href="/budgets">${budgeted.length ? 'Edit' : 'Set up'}</a></div>
           ${budgeted.length ? `<div class="bblocks">${budgeted.map((b) => budgetBlock(b, ov)).join('')}</div>`
             : `<div class="card-foot small sec">Set a Bills budget and a Living budget, and every category gets a limit automatically.</div>`}
           ${other.length ? `<div class="card-head" style="padding-top:20px"><h2 class="sec">${budgeted.length ? 'Not budgeted' : 'Spending by group'}</h2></div>
@@ -879,16 +879,16 @@ async function renderOverview() {
       <div class="stack">
 
         <section class="card tint-gold">
-          <div class="card-head"><h2>Coming up</h2><a href="#/recurring">${fmt(rec.monthlyTotal)}/mo</a></div>
+          <div class="card-head"><h2>Coming up</h2><a href="/recurring">${fmt(rec.monthlyTotal)}/mo</a></div>
           ${soon.length ? `<div class="rows">${soon.map((r) => `
-            <a href="#/activity?merchant=${encodeURIComponent(r.merchant)}"><span class="cal">${esc(monthName(r.nextDate.slice(0, 7), { month: 'short' }))}<b>${Number(r.nextDate.slice(8))}</b></span>
+            <a href="/activity?merchant=${encodeURIComponent(r.merchant)}"><span class="cal">${esc(monthName(r.nextDate.slice(0, 7), { month: 'short' }))}<b>${Number(r.nextDate.slice(8))}</b></span>
               <span class="grow ellipsis">${esc(nice(r.merchant))}<span class="meta" style="display:block">${esc(r.cadence)}${r.variable ? ", amount varies" : ""}</span></span>
               <span class="amount">${fmt(r.amount)}</span></a>`).join('')}</div>`
             : '<div class="card-foot small muted">No recurring charges due soon</div>'}
         </section>
 
         <section class="card tint-teal">
-          <div class="card-head"><h2>Net worth</h2><a href="#/accounts">Accounts</a></div>
+          <div class="card-head"><h2>Net worth</h2><a href="/accounts">Accounts</a></div>
           <div class="card-foot"><div class="amount" style="text-align:left;font-size:22px;line-height:28px">${fmt(ov.netWorth.total)}</div>
             <div class="meta" style="margin-top:4px">${fmt(ov.netWorth.assets)} assets · ${fmt(ov.netWorth.liabilities)} owed</div></div>
         </section>
@@ -896,12 +896,12 @@ async function renderOverview() {
         ${ov.topMerchants.length ? `<section class="card tint-pink">
           <div class="card-head"><h2>Top merchants</h2></div>
           <div class="rows">${ov.topMerchants.map((m) => `
-            <a href="#/activity?merchant=${encodeURIComponent(m.merchant)}">${tile(m)}<span class="grow ellipsis">${esc(nice(m.merchant))}
+            <a href="/activity?merchant=${encodeURIComponent(m.merchant)}">${tile(m)}<span class="grow ellipsis">${esc(nice(m.merchant))}
               <span class="meta" style="display:block">${m.n} purchase${m.n > 1 ? 's' : ''}</span></span><span class="amount">${fmt(m.spent)}</span></a>`).join('')}</div>
         </section>` : ''}
 
         <section class="card tint-orange">
-          <div class="card-head"><h2>Recent</h2><a href="#/activity">All activity</a></div>
+          <div class="card-head"><h2>Recent</h2><a href="/activity">All activity</a></div>
           <div class="rows" id="recent">${recent.rows.map(txRow).join('')}</div>
         </section>
       </div>
@@ -963,11 +963,11 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) auto
 setInterval(autoSync, 5 * 60 * 1000);
 setInterval(paintSync, 60 * 1000); // keep "5 min ago" current
 
-// The Activity tab (sidebar or tab bar) always opens the default view: plain #/activity carries no
+// The Activity tab (sidebar or tab bar) always opens the default view: plain /activity carries no
 // filters. Already there with nothing in the URL but a half-typed search: render it fresh.
 document.addEventListener('click', (e) => {
-  const a = e.target.closest?.('#side a[href="#/activity"], #tabs a[href="#/activity"], .hub-menu a[href="#/activity"]');
-  if (a && location.hash === '#/activity') { e.preventDefault(); route(); }
+  const a = e.target.closest?.('#side a[href="/activity"], #tabs a[href="/activity"], .hub-menu a[href="/activity"]');
+  if (a && location.pathname === '/activity' && !location.search) { e.preventDefault(); route(); }
 });
 
 // Card border light: tell the hovered card where the mouse is (one listener for the whole app)
@@ -1009,7 +1009,7 @@ async function renderRecurring() {
     ${rec.items.length ? '<section class="card rcal tint-gold" id="rcal"></section>' : ''}
     ${groups.length ? groups.map(([label, list]) => `<div class="section-title">${label}</div>
       <section class="card"><div class="rows">${list.map((r) => `
-        <div class="rec-row"><a href="#/activity?merchant=${encodeURIComponent(r.merchant)}"><span class="cal">${esc(monthName(r.nextDate.slice(0, 7), { month: 'short' }))}<b>${Number(r.nextDate.slice(8))}</b></span>
+        <div class="rec-row"><a href="/activity?merchant=${encodeURIComponent(r.merchant)}"><span class="cal">${esc(monthName(r.nextDate.slice(0, 7), { month: 'short' }))}<b>${Number(r.nextDate.slice(8))}</b></span>
           ${tile(r, true)}
           <span class="grow ellipsis"><span class="title">${esc(nice(r.merchant))}</span>
             <span class="tx-meta"><span class="ellipsis">${esc(r.cadence)}${r.variable ? ', amount varies' : ''} · last ${esc(shortDate(r.lastDate))}</span>${acctChip(r)}</span></span>
@@ -1123,7 +1123,7 @@ function recurringCalendar(el, items) {
       <div class="cal-day">
         <div class="cal-day-head">${esc(new Date(`${selected}T12:00:00`).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }))}${selected === today ? ' · today' : ''}</div>
         ${sel.length ? `<div class="rows">${sel.map((c) => `
-          <a href="#/activity?merchant=${encodeURIComponent(c.r.merchant)}">${tile(c.r)}
+          <a href="/activity?merchant=${encodeURIComponent(c.r.merchant)}">${tile(c.r)}
             <span class="grow ellipsis"><span class="title">${esc(nice(c.r.merchant))}</span>
               <span class="tx-meta"><span class="ellipsis">${esc(c.r.cadence)}${c.r.variable ? ', amount varies' : ''}</span>${acctChip(c.r)}</span></span>
             ${statusTag(c.status)}<span class="amount">${fmt(c.r.amount)}</span></a>`).join('')}</div>`
@@ -1183,7 +1183,7 @@ const ALL_TIME = { key: 'all', label: 'All time' };
 state.range = ALL_TIME;
 state.sort = 'recent';
 
-// The URL is the Activity view: every filter lives in the hash, so each change is its own page
+// The URL is the Activity view: every filter lives in the URL, so each change is its own page
 // in history (Back and Forward step through them) and any view can be bookmarked.
 //   cat=Dining | bucket:Living | group:Food   month=2026-08 | dates=30d | from=…&to=…
 //   sort=high   q=uber   merchant=Staples
@@ -1198,7 +1198,7 @@ function rangeFromParams(p) {
   const preset = DATE_PRESETS.find((d) => d.key === p.get('dates'));
   return preset ? { key: preset.key, label: preset.label } : ALL_TIME;
 }
-function activityHash({ merchant, cat, range, sort, q }) {
+function activityUrl({ merchant, cat, range, sort, q }) {
   const p = new URLSearchParams();
   if (merchant) p.set('merchant', merchant);
   if (cat) p.set('cat', cat);
@@ -1210,7 +1210,7 @@ function activityHash({ merchant, cat, range, sort, q }) {
   if (sort && sort !== 'recent') p.set('sort', sort);
   if (q && !merchant) p.set('q', q);
   const s = p.toString();
-  return `#/activity${s ? `?${s}` : ''}`;
+  return `/activity${s ? `?${s}` : ''}`;
 }
 
 function rangeQuery() {
@@ -1239,7 +1239,7 @@ async function renderActivity(params) {
   const catLead = !state.cat ? icon('filter', 'lead') : set ? `<span class="dot" style="background:${set.color}"></span>` : dot(state.cat);
 
   $app.innerHTML = `
-    ${merchant ? pageHead(nice(merchant), { back: ['Activity', '#/activity'] }) : pageHead('Activity')}
+    ${merchant ? pageHead(nice(merchant), { back: ['Activity', '/activity'] }) : pageHead('Activity')}
     <div class="filters ${merchant ? '' : 'compact'}">
       ${merchant ? '' : `<label class="search">${icon('search')}<input id="q" type="search" placeholder="Search" value="${esc(state.q)}" aria-label="Search merchants"></label>
       <button type="button" class="filters-toggle ${activeCount ? 'is-set' : ''}" id="filtersbtn" aria-haspopup="dialog" aria-label="Filters${activeCount ? `, ${activeCount} on` : ''}">${icon('filter')}${activeCount ? `<span class="badge">${activeCount}</span>` : ''}</button>`}
@@ -1326,12 +1326,12 @@ async function renderActivity(params) {
     if (hasMore) document.getElementById('loadmore').onclick = () => load(false);
   };
 
-  // A filter change is a new page in history: the hashchange renders it
-  const currentHash = () => activityHash({ merchant, cat: state.cat, range: state.range, sort: state.sort, q: state.q });
+  // A filter change is a new page in history
+  const currentUrl = () => activityUrl({ merchant, cat: state.cat, range: state.range, sort: state.sort, q: state.q });
   const rerender = () => {
-    const before = location.hash;
-    location.hash = currentHash();
-    if (location.hash === before) route(); // same view picked again: no hashchange, render anyway
+    const next = currentUrl();
+    if (next !== location.pathname + location.search) history.pushState(null, '', next);
+    route();
   };
   document.getElementById('list').onclick = (e) => {
     const b = e.target.closest('[data-id]');
@@ -1350,7 +1350,7 @@ async function renderActivity(params) {
     document.getElementById('q').oninput = (e) => { clearTimeout(timer); timer = setTimeout(() => {
       state.q = e.target.value.trim();
       // typing updates the URL in place instead of adding a page per keystroke
-      history.replaceState(history.state, '', currentHash());
+      history.replaceState(history.state, '', currentUrl());
       load(true);
     }, 250); };
   }
@@ -2137,7 +2137,7 @@ async function renderAccounts() {
   accounts.sort((a, b) => (itemPos[a.item_id] ?? 99) - (itemPos[b.item_id] ?? 99) || (order[a.type] ?? 9) - (order[b.type] ?? 9));
   const visible = accounts.filter((a) => !a.hidden);
 
-  $app.innerHTML = `${pageHead('Accounts', { right: `<a class="icon-btn" href="#/settings" aria-label="Settings">${icon('settings')}</a>` })}
+  $app.innerHTML = `${pageHead('Accounts', { right: `<a class="icon-btn" href="/settings" aria-label="Settings">${icon('settings')}</a>` })}
     <div class="stats fade-in">
       <div class="card stat tint-teal"><div class="small sec">Net worth</div><div class="figure" data-count="${netWorth.total}">${fmt(netWorth.total)}</div></div>
       <div class="card stat tint-pos"><div class="small sec">Assets</div><div class="figure" data-count="${netWorth.assets}">${fmt(netWorth.assets)}</div></div>
@@ -2518,8 +2518,8 @@ async function route() {
   closeSheet(true);
   closeHub();
   window.onresize = null;
-  const [path, query] = (location.hash.slice(1) || '/').split('?');
-  const params = new URLSearchParams(query || '');
+  const path = location.pathname;
+  const params = new URLSearchParams(location.search);
   try {
     if (!customCatColors) await loadCatColors().catch(() => { customCatColors = {}; });
     if (path === '/activity') await renderActivity(params);
@@ -2541,6 +2541,19 @@ async function route() {
   }
 }
 
-window.addEventListener('hashchange', route);
+// Pages are plain paths (/accounts, /activity?cat=Dining). In-app links change the URL without
+// reloading; Back and Forward re-render. Old #/ links (bookmarks, home-screen icons) are rewritten.
+if (location.hash.startsWith('#/')) history.replaceState(null, '', location.hash.slice(1));
+document.addEventListener('click', (e) => {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = e.target.closest?.('a[href]');
+  if (!a || a.target || a.hasAttribute('download')) return;
+  const url = new URL(a.href, location.href);
+  if (url.origin !== location.origin || /^\/(api|auth)\//.test(url.pathname) || url.hash) return;
+  e.preventDefault();
+  if (url.pathname + url.search !== location.pathname + location.search) history.pushState(null, '', url.pathname + url.search);
+  route();
+});
+window.addEventListener('popstate', route);
 route().then(autoSync);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
