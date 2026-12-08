@@ -89,7 +89,8 @@ const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
 
 // The WHERE clause shared by the transaction list and its summary
 function txFilters(p) {
-  const where = ['t.paid_for IS NULL']; // a payment that paid off one charge at once shows as part of that charge
+  // A payment that paid off one charge at once, or a refund of a whole charge, shows as part of that charge
+  const where = ['t.paid_for IS NULL', 't.refund_of IS NULL'];
   const args = [];
   if (p.get('month')) { where.push(`${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ?`); args.push(`${p.get('month')}-01`, `${p.get('month')}-31`); }
   if (isDate(p.get('from'))) { where.push(`${COUNT_DATE} >= ?`); args.push(p.get('from')); }
@@ -113,6 +114,7 @@ route('GET', '/api/transactions', async (env, req, url) => {
     `SELECT t.id, t.date, t.budget_date, t.name, t.merchant, t.amount, t.category, t.pending, ${LOGO_SQL} AS logo, p.tile_color AS tile_color, p.icon_url AS icon, t.user_category,
             t.logo IS NOT NULL AS has_logo, COALESCE(p.hide_logo, 0) AS logo_hidden,
             EXISTS (SELECT 1 FROM transactions x WHERE x.paid_for = t.id) AS paid_now,
+            (SELECT x.date FROM transactions x WHERE x.refund_of = t.id) AS refunded_on,
             a.name AS account, a.mask, a.type AS account_type, a.color AS account_color
      FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
      WHERE ${where.join(' AND ')} AND a.hidden=0 ORDER BY ${TX_SORTS[p.get('sort')] || TX_SORTS.recent} LIMIT ? OFFSET ?`,
@@ -125,7 +127,9 @@ route('GET', '/api/transactions', async (env, req, url) => {
 route('GET', '/api/transactions/summary', async (env, req, url) => {
   const p = url.searchParams;
   const { where, args, hasCategory } = txFilters(p);
-  const base = `FROM transactions t JOIN accounts a ON a.account_id=t.account_id WHERE ${where.join(' AND ')} AND a.hidden=0`;
+  // a refunded charge and its refund cancel out, so neither is in the totals
+  const base = `FROM transactions t JOIN accounts a ON a.account_id=t.account_id WHERE ${where.join(' AND ')} AND a.hidden=0
+    AND NOT EXISTS (SELECT 1 FROM transactions x WHERE x.refund_of = t.id)`;
   const out = hasCategory ? 't.amount > 0' : `t.amount > 0 AND t.category NOT IN ('Income','Transfer')`;
   const inn = hasCategory ? 't.amount < 0' : `t.amount < 0 AND t.category = 'Income'`;
   const [days, cats, span] = await Promise.all([

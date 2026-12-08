@@ -70,6 +70,9 @@ const MIGRATIONS = [
   // On a payment that pays off one charge right away (Bilt rent: the rent charge and the bank payment for it,
   // same card, same day): that charge's id. The payment then counts as a Transfer and Activity shows the pair as one row.
   'ALTER TABLE transactions ADD COLUMN paid_for TEXT',
+  // On a refund: the id of the charge it gives back in full. Both keep their category (so they cancel in every
+  // total); Activity shows them as one struck-through charge marked refunded.
+  'ALTER TABLE transactions ADD COLUMN refund_of TEXT',
 ];
 
 // A color from the browser: '#rrggbb' or nothing

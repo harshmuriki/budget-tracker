@@ -149,7 +149,7 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
     for (const r of removed) stmts.push(db.prepare('DELETE FROM transactions WHERE id=?').bind(r.transaction_id));
     stmts.push(db.prepare("UPDATE items SET cursor=?, status='ok', last_error=NULL, last_sync=? WHERE item_id=?").bind(cursor, stamp, item.item_id));
     await batchChunks(db, stmts);
-    await pairInstantPayments(db);
+    await pairTransactions(db);
     if (!hasMore) await refreshExtras(env, item);
 
     return { added: firstSync ? [] : added, hasMore, count: added.length };
@@ -166,7 +166,7 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
  * charge (paid_for), and files the payment as a Transfer so the charge counts once in its own category.
  * A pair: same account, opposite amounts to the cent, at most a day apart, and the money-in side says "payment".
  */
-export async function pairInstantPayments(db) {
+export async function pairTransactions(db) {
   await db.batch([
     db.prepare(`UPDATE transactions AS pay SET paid_for = (
         SELECT c.id FROM transactions c
@@ -181,6 +181,29 @@ export async function pairInstantPayments(db) {
     db.prepare('UPDATE transactions SET paid_for = NULL WHERE paid_for IS NOT NULL AND paid_for NOT IN (SELECT id FROM transactions)'),
     // a re-synced payment gets its category from Plaid again; keep it a Transfer unless you picked one
     db.prepare("UPDATE transactions SET category = 'Transfer' WHERE paid_for IS NOT NULL AND user_category = 0 AND category <> 'Transfer'"),
+
+    // Refunds: money back on the same account for exactly a charge's amount, 0-60 days after it, from the same
+    // place (same bank description, or the same merchant: "AMEX UBER ONE CREDIT" is Uber). Each refund takes the
+    // latest charge before it that no other refund has taken.
+    db.prepare(`UPDATE transactions AS r SET refund_of = (
+        SELECT c.id FROM transactions c
+        WHERE c.account_id = r.account_id AND c.id <> r.id AND c.pending = 0 AND c.amount > 0
+          AND ROUND(c.amount, 2) = -ROUND(r.amount, 2)
+          AND c.date <= r.date AND julianday(r.date) - julianday(c.date) <= 60
+          AND (LOWER(c.name) = LOWER(r.name) OR LOWER(c.merchant) = LOWER(r.merchant))
+          AND c.category NOT IN ('Transfer', 'Income') AND c.refund_of IS NULL
+          AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.refund_of = c.id OR o.paid_for = c.id)
+        ORDER BY c.date DESC, c.id LIMIT 1)
+      WHERE r.amount < 0 AND r.pending = 0 AND r.refund_of IS NULL AND r.paid_for IS NULL
+        AND r.category NOT IN ('Transfer', 'Income')`),
+    // two refunds can't share a charge: keep the first link
+    db.prepare(`UPDATE transactions SET refund_of = NULL WHERE refund_of IS NOT NULL AND EXISTS (
+        SELECT 1 FROM transactions o WHERE o.refund_of = transactions.refund_of AND o.rowid < transactions.rowid)`),
+    db.prepare('UPDATE transactions SET refund_of = NULL WHERE refund_of IS NOT NULL AND refund_of NOT IN (SELECT id FROM transactions)'),
+    // a refund counts against the same category as its charge, so they cancel (unless you picked one yourself)
+    db.prepare(`UPDATE transactions SET category = (SELECT c.category FROM transactions c WHERE c.id = transactions.refund_of)
+      WHERE refund_of IS NOT NULL AND user_category = 0
+        AND category <> (SELECT c.category FROM transactions c WHERE c.id = transactions.refund_of)`),
   ]);
 }
 

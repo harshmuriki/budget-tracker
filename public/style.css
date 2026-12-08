@@ -270,6 +270,7 @@ aside#side { display: none; }
 .rec-hide { flex: none; color: var(--ink-3); }
 .amount { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .amount.in { color: var(--pos); }
+.amount.refunded { text-decoration: line-through; color: var(--ink-3); }
 
 .tile {
   width: 36px; height: 36px; border-radius: 10px; flex: none; display: grid; place-items: center; overflow: hidden;
