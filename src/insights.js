@@ -318,6 +318,17 @@ function median(arr) {
 }
 
 /**
+ * Money you put into (+) or took out of (-) an investment account by this transaction, else 0.
+ * Brokerages label it differently: cash deposits/withdrawals (Fidelity), IRA contributions/distributions,
+ * or transfers with no security attached (Robinhood). A transfer of shares carries a security and isn't money.
+ */
+const MONEY_SUBTYPES = ['deposit', 'withdrawal', 'contribution', 'distribution'];
+function moneyIn(t) {
+  const money = (t.type === 'cash' && MONEY_SUBTYPES.includes(t.subtype)) || (t.type === 'transfer' && !t.security_id);
+  return money ? -(t.amount || 0) : 0; // Plaid: money into the account is negative
+}
+
+/**
  * Investments: value, what you put in, positions, monthly contributions, dividends and recent activity.
  * Positions come from the brokerage's holdings when it sends them; otherwise (Fidelity) they're
  * rebuilt from the buy/sell history and priced at the latest close.
@@ -335,38 +346,51 @@ export async function investments(env) {
   const visible = new Set(accts.filter((a) => !a.hidden).map((a) => a.account_id));
   const mine = txs.filter((t) => visible.has(t.account_id));
 
-  // positions: rebuilt from history (quantity: + bought, - sold), average cost from the buys
+  // Positions: each account's own holdings list when the brokerage sends one; otherwise (Fidelity) rebuilt
+  // from its buy/sell history (quantity: + bought, - sold), average cost from the buys
+  const listed = holdings.filter((h) => visible.has(h.account_id));
+  const hasList = new Set(listed.map((h) => h.account_id));
   const pos = {};
   for (const t of mine) {
+    if (hasList.has(t.account_id)) continue;
     if (!t.security_id || (t.type !== 'buy' && t.type !== 'sell' && t.type !== 'transfer')) continue;
-    const p = (pos[t.security_id] ||= { qty: 0, boughtQty: 0, boughtAmt: 0 });
+    const p = (pos[`${t.account_id}|${t.security_id}`] ||= { id: t.security_id, account_id: t.account_id, qty: 0, boughtQty: 0, boughtAmt: 0 });
     p.qty += t.quantity || 0;
     if (t.type === 'buy' && t.quantity > 0) { p.boughtQty += t.quantity; p.boughtAmt += t.amount; }
   }
-  let positions = Object.entries(pos).filter(([, p]) => Math.abs(p.qty) > 1e-6).map(([id, p]) => {
-    const s = sec[id] || {};
+  const rebuilt = Object.values(pos).filter((p) => Math.abs(p.qty) > 1e-6).map((p) => {
+    const s = sec[p.id] || {};
     const cash = Boolean(s.is_cash);
     const price = cash ? 1 : s.close_price || 0;
     const value = round(p.qty * price);
     const cost = cash ? value : p.boughtQty ? round((p.boughtAmt / p.boughtQty) * p.qty) : null;
-    return { ticker: s.ticker || null, name: s.name || 'Unknown', type: s.type, cash, quantity: Math.round(p.qty * 10000) / 10000,
-      price, priceAsOf: s.close_price_as_of || null, value, cost, gain: cost == null || cash ? null : round(value - cost) };
+    return { account_id: p.account_id, ticker: s.ticker || null, name: s.name || 'Unknown', cash, quantity: p.qty,
+      priceAsOf: s.close_price_as_of || null, value, cost };
   });
-  // the brokerage's own holdings list wins when it sends one
-  const listed = holdings.filter((h) => visible.has(h.account_id));
-  if (listed.length) {
-    positions = listed.map((h) => ({ ticker: h.symbol, name: h.name, cash: false, quantity: h.quantity, price: h.quantity ? round(h.value / h.quantity) : 0, value: h.value, cost: null, gain: null }));
+  const fromLists = listed.map((h) => ({ account_id: h.account_id, ticker: h.symbol || sec[h.security_id]?.ticker || null,
+    name: h.name || sec[h.security_id]?.name || 'Unknown', cash: Boolean(sec[h.security_id]?.is_cash), quantity: h.quantity || 0,
+    priceAsOf: null, value: h.value || 0, cost: null }));
+  // One line per ticker, however many accounts hold it
+  const merged = {};
+  for (const p of [...fromLists, ...rebuilt]) {
+    const m = (merged[p.cash ? 'cash' : p.ticker || p.name] ||= { ticker: p.ticker, name: p.name, cash: p.cash, quantity: 0, value: 0, cost: 0, priceAsOf: p.priceAsOf, accounts: new Set() });
+    m.quantity += p.quantity; m.value += p.value; m.accounts.add(p.account_id);
+    m.cost = m.cost == null || p.cost == null ? null : m.cost + p.cost;
   }
-  positions.sort((a, b) => b.value - a.value);
+  const positions = Object.values(merged).map((m) => ({
+    ticker: m.ticker, name: m.name, cash: m.cash, quantity: Math.round(m.quantity * 10000) / 10000,
+    price: m.cash ? 1 : m.quantity ? round(m.value / m.quantity) : 0, priceAsOf: m.priceAsOf, value: round(m.value),
+    cost: m.cost == null ? null : round(m.cost), gain: m.cost == null || m.cash ? null : round(m.value - m.cost), accounts: m.accounts.size,
+  })).sort((a, b) => b.value - a.value);
 
   const monthOfDate = (d) => d.slice(0, 7);
   const byMonth = {};
   let deposited = 0; let withdrawn = 0; let dividends = 0;
   for (const t of mine) {
     const m = (byMonth[monthOfDate(t.date)] ||= { month: monthOfDate(t.date), deposits: 0, withdrawals: 0, dividends: 0 });
-    // Plaid: money into the account is negative
-    if (t.type === 'cash' && t.subtype === 'deposit') { m.deposits -= t.amount; deposited -= t.amount; }
-    else if (t.type === 'cash' && t.subtype === 'withdrawal') { m.withdrawals += t.amount; withdrawn += t.amount; }
+    const moved = moneyIn(t);
+    if (moved > 0) { m.deposits += moved; deposited += moved; }
+    else if (moved < 0) { m.withdrawals -= moved; withdrawn -= moved; }
     else if (t.subtype === 'dividend' || t.subtype === 'interest' || t.subtype === 'qualified dividend' || t.subtype === 'non-qualified dividend') { m.dividends -= t.amount; dividends -= t.amount; }
   }
   const months = Object.values(byMonth).sort((a, b) => (a.month < b.month ? -1 : 1))
@@ -466,7 +490,7 @@ export async function investmentHistory(env) {
   const points = [];
   for (let d = start; d <= today; d = addDays(d, 1)) {
     for (const t of byDate[d] || []) {
-      if (t.type === 'cash' && (t.subtype === 'deposit' || t.subtype === 'withdrawal')) invested -= t.amount;
+      invested += moneyIn(t);
       cash -= t.amount || 0;
       if (t.security_id && (t.type === 'buy' || t.type === 'sell' || t.type === 'transfer')) {
         if (sec[t.security_id]?.is_cash) fund += t.quantity || 0;
