@@ -1,5 +1,5 @@
 export const CATEGORIES = [
-  'Dining', 'Groceries', 'Shopping', 'Transport', 'Travel', 'Entertainment', 'Subscriptions',
+  'Dining', 'Groceries', 'Shopping', 'Transport', 'Car', 'Travel', 'Entertainment', 'Subscriptions',
   'Bills & Utilities', 'Housing', 'Health', 'Personal Care', 'Education', 'Services', 'Home',
   'Gifts & Charity', 'Loans', 'Fees', 'Other', 'Zelle & Venmo', 'Income', 'Transfer',
 ];
@@ -21,6 +21,7 @@ export const GROUPS = [
   { key: 'Food', bucket: 'Living', color: '#d38a3a', cats: ['Dining', 'Groceries'] },
   { key: 'Shopping', bucket: 'Living', color: '#c0628f', cats: ['Shopping', 'Home'] },
   { key: 'Getting around', bucket: 'Living', color: '#4f8fbf', cats: ['Transport', 'Travel'] },
+  { key: 'Car', bucket: 'Living', color: '#d06a3c', cats: ['Car'] }, // gas, parking, tolls, service, car insurance
   { key: 'Fun', bucket: 'Living', color: '#8c74c9', cats: ['Entertainment'] },
   { key: 'People', bucket: 'Living', color: '#4f9e8f', cats: ['Zelle & Venmo'] },
   { key: 'Everything else', bucket: 'Living', color: '#8d8d8d', cats: ['Health', 'Personal Care', 'Education', 'Services', 'Gifts & Charity', 'Fees', 'Other'] },
@@ -45,11 +46,16 @@ export function allocate(limits, averages) {
 
 const SUBSCRIPTION_RE = /netflix|spotify|hulu|disney|youtube|apple\.com\/bill|icloud|google \*(storage|one)|chatgpt|openai|anthropic|claude|adobe|prime video|amazon prime|max\.com|hbo|paramount|peacock|audible|patreon|github|notion|dropbox|microsoft 365|xbox|playstation|nintendo|crunchyroll/i;
 
-function fromPlaid(primary, detailed) {
+// Car insurance (other insurance, such as renter's, stays a bill)
+const CAR_INSURANCE_RE = /geico|progressive|state farm|allstate|liberty mutual|esurance|usaa|\bauto\b/i;
+// Driving your own car; rides, transit and scooters stay Transport
+const CAR_TRANSPORT = ['TRANSPORTATION_GAS', 'TRANSPORTATION_PARKING', 'TRANSPORTATION_TOLLS'];
+
+function fromPlaid(primary, detailed, text = '') {
   switch (primary) {
     case 'FOOD_AND_DRINK': return detailed === 'FOOD_AND_DRINK_GROCERIES' ? 'Groceries' : 'Dining';
     case 'GENERAL_MERCHANDISE': return 'Shopping';
-    case 'TRANSPORTATION': return 'Transport';
+    case 'TRANSPORTATION': return CAR_TRANSPORT.includes(detailed) ? 'Car' : 'Transport';
     case 'TRAVEL': return 'Travel';
     case 'ENTERTAINMENT': return 'Entertainment';
     case 'RENT_AND_UTILITIES': return detailed === 'RENT_AND_UTILITIES_RENT' ? 'Housing' : 'Bills & Utilities';
@@ -57,7 +63,8 @@ function fromPlaid(primary, detailed) {
     case 'PERSONAL_CARE': return 'Personal Care';
     case 'GENERAL_SERVICES':
       return detailed === 'GENERAL_SERVICES_EDUCATION' ? 'Education'
-        : detailed === 'GENERAL_SERVICES_INSURANCE' ? 'Bills & Utilities' : 'Services';
+        : detailed === 'GENERAL_SERVICES_AUTOMOTIVE' ? 'Car'
+        : detailed === 'GENERAL_SERVICES_INSURANCE' ? (CAR_INSURANCE_RE.test(text) ? 'Car' : 'Bills & Utilities') : 'Services';
     case 'HOME_IMPROVEMENT': return 'Home';
     case 'GOVERNMENT_AND_NON_PROFIT': return 'Gifts & Charity';
     case 'LOAN_PAYMENTS': return detailed === 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' ? 'Transfer' : 'Loans';
@@ -123,7 +130,7 @@ export function categorize(tx, rules) {
   const text = `${tx.merchant || ''} ${tx.name || ''}`.toLowerCase();
   for (const r of rules) if (text.includes(r.pattern.toLowerCase())) return r.category;
   const pfc = tx.personal_finance_category || {};
-  let cat = fromPlaid(pfc.primary, pfc.detailed);
+  let cat = fromPlaid(pfc.primary, pfc.detailed, text);
   if (pfc.primary === 'TRANSFER_IN' || pfc.primary === 'TRANSFER_OUT') cat = transferCategory(pfc.detailed || '', text, tx.name || '');
   if (!['Transfer', 'Income', P2P].includes(cat) && SUBSCRIPTION_RE.test(text)) return 'Subscriptions';
   return cat;
