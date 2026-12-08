@@ -2211,8 +2211,8 @@ async function renderInvestments() {
           <div class="label sec">Worth now</div>
           <div class="figure num" data-count="${inv.value}">${fmt(inv.value)}</div>
           <div class="inv-facts">
-            <div><div class="small sec">You put in</div><b class="num">${fmt(inv.contributed)}</b></div>
-            <div><div class="small sec">Gain</div><b class="num ${inv.gain >= 0 ? 'pos' : 'neg'}">${signed(inv.gain)}</b><span class="small ${inv.gain >= 0 ? 'pos' : 'neg'}"> ${pct1(gainPct)}</span></div>
+            <div><div class="small sec">You put in</div><b class="num">${inv.contributed > 0 ? fmt(inv.contributed) : '—'}</b></div>
+            <div><div class="small sec">Gain</div>${inv.contributed > 0 ? `<b class="num ${inv.gain >= 0 ? 'pos' : 'neg'}">${signed(inv.gain)}</b><span class="small ${inv.gain >= 0 ? 'pos' : 'neg'}"> ${pct1(gainPct)}</span>` : '<b class="num">—</b>'}</div>
             <div><div class="small sec">Dividends</div><b class="num pos">${fmt(inv.dividends)}</b></div>
           </div>
           ${inv.typicalDeposit ? `<div class="small sec inv-habit">${icon('recurring')}You add about ${fmt(inv.typicalDeposit)} a month</div>` : ''}
@@ -2243,7 +2243,7 @@ async function renderInvestments() {
           <div class="rows">${inv.positions.map((p, i) => `
             <div>${tickerTile(p, i)}
               <span class="grow ellipsis"><span class="title" style="display:block">${esc(p.cash ? 'Cash' : p.ticker || p.name)}</span>
-                <span class="meta ellipsis" style="display:block">${p.cash ? esc(`${p.ticker ? `${p.ticker} · ` : ''}money market`) : `${p.quantity} shares · ${fmt(p.price)}`}</span></span>
+                <span class="meta ellipsis" style="display:block">${p.cash ? esc(`${p.ticker ? `${p.ticker} · ` : ''}money market`) : `${p.quantity} shares · ${fmt(p.price)}${p.accounts > 1 ? ` · in ${p.accounts} accounts` : ''}`}</span></span>
               <span class="inv-val"><span class="amount">${fmt(p.value)}</span>
                 ${p.gain != null ? `<span class="small ${p.gain >= 0 ? 'pos' : 'neg'}">${signed(p.gain)} · ${pct1(p.cost ? p.gain / p.cost : 0)}</span>` : `<span class="small muted">${Math.round((p.value / total) * 100)}%</span>`}</span>
             </div>`).join('')}</div>
