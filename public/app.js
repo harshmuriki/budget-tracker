@@ -773,8 +773,11 @@ function txMeta(t, showDate, withYear) {
   const elsewhere = t.budget_date && t.budget_date.slice(0, 7) !== t.date.slice(0, 7);
   return `<span class="tx-meta">${showDate ? `<span class="tx-date">${esc(shortDay(t.date, withYear))}</span>` : ''}
     <span class="chip-cat" style="--c:${c}">${esc(t.category)}</span>${elsewhere ? `<span class="tx-date">counts in ${esc(monthName(t.budget_date.slice(0, 7), { month: 'short' }))}</span>` : ''}
-    <span class="chip-acct"><span class="mini-card ${cardStyle({ type: t.account_type, color: t.account_color }, t.account)}"${cardColor(t.account_color)} aria-hidden="true"></span><span class="ellipsis">${esc(shortAccount(t.account))}</span><span class="mask">${esc(t.mask || '')}</span></span></span>`;
+    ${acctChip(t)}</span>`;
 }
+
+// The card or account a charge went on: a tiny card in its Accounts-page color, short name, last four
+const acctChip = (t) => (t.account ? `<span class="chip-acct"><span class="mini-card ${cardStyle({ type: t.account_type, color: t.account_color }, t.account)}"${cardColor(t.account_color)} aria-hidden="true"></span><span class="ellipsis">${esc(shortAccount(t.account))}</span><span class="mask">${esc(t.mask || '')}</span></span>` : '');
 
 function txRow(t, { showDate = false, withYear } = {}) {
   return `<button class="row" data-id="${esc(t.id)}">${tile(t)}
@@ -1005,7 +1008,7 @@ async function renderRecurring() {
         <a href="#/activity?merchant=${encodeURIComponent(r.merchant)}"><span class="cal">${esc(monthName(r.nextDate.slice(0, 7), { month: 'short' }))}<b>${Number(r.nextDate.slice(8))}</b></span>
           ${tile(r, true)}
           <span class="grow ellipsis"><span class="title">${esc(nice(r.merchant))}</span>
-            <span class="meta" style="display:block">${esc(r.cadence)}${r.variable ? ', amount varies' : ''} · last ${esc(shortDate(r.lastDate))}</span></span>
+            <span class="tx-meta"><span class="ellipsis">${esc(r.cadence)}${r.variable ? ', amount varies' : ''} · last ${esc(shortDate(r.lastDate))}</span>${acctChip(r)}</span></span>
           <span class="amount">${fmt(r.amount)}</span></a>`).join('')}</div></section>`).join('')
       : '<section class="card empty">No recurring charges found yet</section>'}`;
   if (rec.items.length) recurringCalendar(document.getElementById('rcal'), rec.items);
@@ -1104,7 +1107,7 @@ function recurringCalendar(el, items) {
         ${sel.length ? `<div class="rows">${sel.map((c) => `
           <a href="#/activity?merchant=${encodeURIComponent(c.r.merchant)}">${tile(c.r)}
             <span class="grow ellipsis"><span class="title">${esc(nice(c.r.merchant))}</span>
-              <span class="meta" style="display:block">${esc(c.r.cadence)}${c.r.variable ? ', amount varies' : ''}</span></span>
+              <span class="tx-meta"><span class="ellipsis">${esc(c.r.cadence)}${c.r.variable ? ', amount varies' : ''}</span>${acctChip(c.r)}</span></span>
             ${statusTag(c.status)}<span class="amount">${fmt(c.r.amount)}</span></a>`).join('')}</div>`
           : '<div class="meta cal-none">Nothing due this day</div>'}
       </div>`;

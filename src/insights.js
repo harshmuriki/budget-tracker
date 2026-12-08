@@ -165,7 +165,8 @@ export async function recurring(env) {
   const db = env.DB;
   const since = new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10);
   const rows = await all(db,
-    `SELECT t.merchant, t.date, t.amount, t.category, ${LOGO_SQL} AS logo, p.tile_color AS tile_color, p.icon_url AS icon FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
+    `SELECT t.merchant, t.date, t.amount, t.category, ${LOGO_SQL} AS logo, p.tile_color AS tile_color, p.icon_url AS icon,
+            a.name AS account, a.mask, a.type AS account_type, a.color AS account_color FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
      WHERE a.type IN ('credit','depository') AND t.amount > 0 AND t.pending=0
        AND t.category NOT IN ('Transfer','Income') AND t.date >= ? ORDER BY t.date`, since);
 
@@ -195,6 +196,8 @@ export async function recurring(env) {
       const monthly = f.cadence === 'monthly' ? amount : f.cadence === 'weekly' ? amount * 52 / 12 : amount / 12;
       out.push({
         merchant: last.merchant, category: last.category, logo: list.find((r) => r.logo)?.logo || null, tile_color: list.find((r) => r.tile_color)?.tile_color || null, icon: list.find((r) => r.icon)?.icon || null,
+        // the card or account it was last charged to
+        account: last.account, mask: last.mask, account_type: last.account_type, account_color: last.account_color,
         cadence: f.cadence, amount, variable: f.variable, monthly: round(monthly), lastDate: last.date,
         nextDate: nextChargeDate(last.date, f.cadence, f.gap), count: f.charges.length,
       });
