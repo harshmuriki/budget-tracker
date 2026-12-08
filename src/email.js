@@ -112,6 +112,25 @@ export async function checkAlerts(env, added) {
     if (lines.length) sections.push(`<h3 style="font-size:15px">Large charges (over ${money(threshold)})</h3>${table(lines)}`);
   }
 
+  // Card payments due within 3 days (from Plaid Liabilities), unless already paid since the statement
+  if (s.dueAlerts === '1') {
+    const today = localDate(env);
+    const soon = new Date(Date.parse(`${today}T12:00:00Z`) + 3 * 864e5).toISOString().slice(0, 10);
+    const due = await all(db,
+      `SELECT l.*, a.name, a.mask FROM card_liabilities l JOIN accounts a ON a.account_id = l.account_id
+       WHERE a.hidden = 0 AND l.due_date BETWEEN ? AND ? AND COALESCE(l.statement_balance, 0) > 0
+         AND (l.last_payment_date IS NULL OR l.statement_date IS NULL OR l.last_payment_date < l.statement_date)`, today, soon);
+    const lines = [];
+    for (const l of due) {
+      const key = `due:${l.account_id}:${l.due_date}`;
+      if (await alreadySent(db, key)) continue;
+      lines.push(row(`${esc(l.name)} ····${esc(l.mask)}<br><span style="color:#8a8a80;font-size:12px">due ${esc(l.due_date)}${l.minimum_payment ? ` · minimum ${money(l.minimum_payment)}` : ''}</span>`,
+        money(l.statement_balance), l.due_date === today ? '#b3261e' : '#1b1b18'));
+      marks.push(markSent(db, key));
+    }
+    if (lines.length) sections.push(`<h3 style="font-size:15px">Card payments due</h3>${table(lines)}`);
+  }
+
   if (!sections.length) return { sent: false };
   await sendEmail(env, 'Spending alert', sections.join(''));
   if (marks.length) await db.batch(marks);

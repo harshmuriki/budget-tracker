@@ -630,6 +630,7 @@ input:focus, select:focus { outline: none; border-color: var(--accent); box-shad
 .pcard .bal { font-family: var(--mono); font-size: 24px; line-height: 28px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .pcard .bottom { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; font-size: 12px; line-height: 16px; }
 .pcard .mask { font-family: var(--mono); letter-spacing: 0.08em; opacity: 0.85; }
+.pcard .due { opacity: 0.85; margin-top: 2px; }
 .pcard .util { height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.25); margin-top: 8px; overflow: hidden; }
 .pcard .util span { display: block; height: 100%; background: rgba(255, 255, 255, 0.9); }
 .pcard.gold { background: linear-gradient(135deg, #d9bd78 0%, #b8974f 55%, #a5853f 100%); color: #2a2110; }

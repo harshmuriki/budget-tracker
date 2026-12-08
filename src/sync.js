@@ -16,7 +16,7 @@ async function saveAccounts(env, itemId, accounts) {
   await batchChunks(db, stmts);
 }
 
-async function saveHoldings(env, item) {
+export async function saveHoldings(env, item) {
   const db = env.DB;
   const h = await plaid(env, '/investments/holdings/get', { access_token: item.access_token });
   await saveAccounts(env, item.item_id, h.accounts);
@@ -149,6 +149,7 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
     for (const r of removed) stmts.push(db.prepare('DELETE FROM transactions WHERE id=?').bind(r.transaction_id));
     stmts.push(db.prepare("UPDATE items SET cursor=?, status='ok', last_error=NULL, last_sync=? WHERE item_id=?").bind(cursor, stamp, item.item_id));
     await batchChunks(db, stmts);
+    if (!hasMore) await refreshExtras(env, item);
 
     return { added: firstSync ? [] : added, hasMore, count: added.length };
   } catch (err) {
@@ -156,6 +157,79 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
     await db.prepare('UPDATE items SET status=?, last_error=? WHERE item_id=?').bind(status, String(err.message).slice(0, 300), item.item_id).run();
     return { added: [], hasMore: false, error: err.message };
   }
+}
+
+// ---- Extras: Plaid's recurring streams, card liabilities, and investments on a banking connection ----
+// Fetched at most every 6 hours (or right away after you grant access / a webhook says there's news).
+const EXTRAS_EVERY_MS = 6 * 3600e3;
+// The bank doesn't offer it for this connection: stop asking
+const SKIP_CODES = new Set(['PRODUCTS_NOT_SUPPORTED', 'INVALID_PRODUCT', 'PRODUCT_NOT_ENABLED', 'NO_INVESTMENT_ACCOUNTS', 'NO_LIABILITY_ACCOUNTS', 'NO_ACCOUNTS']);
+const list = (s) => (s ? s.split(',').filter(Boolean) : []);
+
+async function saveStreams(env, item) {
+  const db = env.DB;
+  const r = await plaid(env, '/transactions/recurring/get', { access_token: item.access_token });
+  const amt = (a) => (a && typeof a.amount === 'number' ? a.amount : null);
+  const stmts = [db.prepare('DELETE FROM plaid_streams WHERE item_id=?').bind(item.item_id)];
+  for (const s of r.outflow_streams || []) {
+    stmts.push(db.prepare(
+      `INSERT OR REPLACE INTO plaid_streams (stream_id, item_id, account_id, merchant, frequency, avg_amount, last_amount, first_date, last_date, next_date, is_active, status, txn_id, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(s.stream_id, item.item_id, s.account_id, s.merchant_name || cleanName(s.description || ''), s.frequency,
+      amt(s.average_amount), amt(s.last_amount), s.first_date || null, s.last_date || null, s.predicted_next_date || null,
+      s.is_active ? 1 : 0, s.status || null, (s.transaction_ids || []).slice(-1)[0] || null, nowIso()));
+  }
+  await batchChunks(db, stmts);
+}
+
+async function saveLiabilities(env, item) {
+  const db = env.DB;
+  const r = await plaid(env, '/liabilities/get', { access_token: item.access_token });
+  const stmts = (r.liabilities?.credit || []).filter((c) => c.account_id).map((c) => db.prepare(
+    `INSERT OR REPLACE INTO card_liabilities (account_id, item_id, statement_balance, statement_date, minimum_payment, due_date, last_payment_amount, last_payment_date, is_overdue, apr, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+  ).bind(c.account_id, item.item_id, c.last_statement_balance ?? null, c.last_statement_issue_date || null, c.minimum_payment_amount ?? null,
+    c.next_payment_due_date || null, c.last_payment_amount ?? null, c.last_payment_date || null, c.is_overdue ? 1 : 0,
+    (c.aprs || []).find((a) => a.apr_type === 'purchase_apr')?.apr_percentage ?? null, nowIso()));
+  await batchChunks(db, stmts);
+}
+
+/**
+ * Refresh the extras a connection can give: Plaid's recurring list (cards and bank accounts), card due dates
+ * and minimum payments (Liabilities), and holdings for investment accounts on a banking connection (Robinhood).
+ * A product you haven't OK'd lands in items.needs_consent (the Accounts page then offers "Allow"); one the bank
+ * doesn't offer lands in items.extras_skip. Never fails the sync.
+ */
+export async function refreshExtras(env, item, { force = false } = {}) {
+  const db = env.DB;
+  if (item.kind === 'investments') return; // its holdings sync on every run already
+  if (!force && item.extras_at && Date.now() - Date.parse(item.extras_at) < EXTRAS_EVERY_MS) return;
+  const types = new Set((await all(db, 'SELECT type FROM accounts WHERE item_id=?', item.item_id)).map((a) => a.type));
+  const need = new Set(list(item.needs_consent));
+  const skip = new Set(list(item.extras_skip));
+  // what the bank offers for this connection (free to ask), fetched only if a product needs your OK
+  let offered = null;
+  const offers = async (product) => {
+    offered ||= await plaid(env, '/item/get', { access_token: item.access_token })
+      .then((r) => new Set([...(r.item.available_products || []), ...(r.item.billed_products || []), ...(r.item.consented_products || [])]))
+      .catch(() => new Set([product]));
+    return offered.has(product);
+  };
+  const run = async (product, fn) => {
+    if (skip.has(product)) return;
+    try { await fn(); need.delete(product); }
+    catch (e) {
+      // only offer "Allow" for what the bank can actually give (Bilt has no card due dates, for one)
+      if (e.code === 'ADDITIONAL_CONSENT_REQUIRED') { if (await offers(product)) need.add(product); else { skip.add(product); need.delete(product); } }
+      else if (SKIP_CODES.has(e.code)) { skip.add(product); need.delete(product); }
+      else if (e.code !== 'PRODUCT_NOT_READY') console.error(`extras ${product} ${item.institution}`, e.message);
+    }
+  };
+  if (types.has('credit') || types.has('depository')) await run('recurring', () => saveStreams(env, item));
+  if (types.has('credit')) await run('liabilities', () => saveLiabilities(env, item));
+  if (types.has('investment')) await run('investments', () => saveHoldings(env, item));
+  await db.prepare('UPDATE items SET needs_consent=?, extras_skip=?, extras_at=? WHERE item_id=?')
+    .bind([...need].join(',') || null, [...skip].join(',') || null, nowIso(), item.item_id).run();
 }
 
 export async function syncAll(env, opts) {

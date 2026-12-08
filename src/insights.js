@@ -161,6 +161,10 @@ export async function categoryAverages(env, month) {
 }
 
 /** Finds charges that repeat on a regular schedule (subscriptions, bills). */
+// Plaid's stream frequency -> how the app says it, and that cadence's charges per month
+const PLAID_CADENCE = { WEEKLY: 'weekly', BIWEEKLY: 'every 2 weeks', SEMI_MONTHLY: 'twice a month', MONTHLY: 'monthly', ANNUALLY: 'yearly' };
+const PER_MONTH = { weekly: 52 / 12, 'every 2 weeks': 26 / 12, 'twice a month': 2, monthly: 1, yearly: 1 / 12 };
+
 export async function recurring(env) {
   const db = env.DB;
   const since = new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10);
@@ -174,14 +178,43 @@ export async function recurring(env) {
   const hiddenRows = await all(db, 'SELECT merchant FROM recurring_hidden ORDER BY merchant COLLATE NOCASE');
   const hidden = new Set(hiddenRows.map((h) => h.merchant.toLowerCase().trim()));
 
+  const out = [];
+  // 1) Plaid's own recurring streams come first: it sees far more history than we do, so it rarely
+  //    mistakes habits for subscriptions. Names, categories and logos come from our copy of its latest charge.
+  const streams = await all(db,
+    `SELECT s.*, t.merchant AS txn_merchant, t.category, ${LOGO_SQL} AS logo, p.tile_color AS tile_color, p.icon_url AS icon,
+            a.name AS account, a.mask, a.type AS account_type, a.color AS account_color
+     FROM plaid_streams s JOIN accounts a ON a.account_id = s.account_id
+     LEFT JOIN transactions t ON t.id = s.txn_id ${PREFS_JOIN}
+     WHERE s.is_active = 1 AND COALESCE(s.status, '') != 'TOMBSTONED' AND a.hidden = 0`);
+  const covered = new Set();
+  for (const s of streams) {
+    const cadence = PLAID_CADENCE[s.frequency];
+    const merchant = s.txn_merchant || s.merchant;
+    const key = (merchant || '').toLowerCase().trim();
+    // Plaid also takes a regular gyro run for a subscription: meals and shopping never count
+    if (!cadence || !key || hidden.has(key) || covered.has(key) || NON_SPEND.includes(s.category) || EVERYDAY.has(s.category)) continue;
+    const last = s.last_amount ?? s.avg_amount;
+    if (!(last > 0)) continue;
+    const variable = s.avg_amount != null && Math.abs(s.avg_amount - last) > Math.max(0.5, last * 0.05);
+    const amount = round(variable ? s.avg_amount : last);
+    covered.add(key);
+    out.push({
+      merchant, category: s.category || 'Other', logo: s.logo, tile_color: s.tile_color, icon: s.icon,
+      account: s.account, mask: s.mask, account_type: s.account_type, account_color: s.account_color,
+      cadence, amount, variable, monthly: round(amount * PER_MONTH[cadence]), lastDate: s.last_date,
+      nextDate: s.next_date || nextChargeDate(s.last_date, cadence, 30), count: null, source: 'plaid',
+    });
+  }
+
+  // 2) Our own detection fills the gaps: banks Plaid has no list for, and charges it didn't catch
   const groups = {};
   for (const r of rows) {
     const key = (r.merchant || '').toLowerCase().trim();
-    if (!key || hidden.has(key)) continue;
+    if (!key || hidden.has(key) || covered.has(key)) continue;
     (groups[key] ||= []).push(r);
   }
 
-  const out = [];
   for (const list of Object.values(groups)) {
     // 1) Same merchant, similar amount (e.g. two different Apple subscriptions are two clusters)
     const found = [];
