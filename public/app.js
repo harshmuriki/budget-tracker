@@ -778,7 +778,22 @@ function txMeta(t, showDate, withYear) {
   const elsewhere = t.budget_date && t.budget_date.slice(0, 7) !== t.date.slice(0, 7);
   return `<span class="tx-meta">${showDate ? `<span class="tx-date">${esc(shortDay(t.date, withYear))}</span>` : ''}
     <span class="chip-cat" style="--c:${c}">${esc(t.category)}</span>${elsewhere ? `<span class="tx-date">counts in ${esc(monthName(t.budget_date.slice(0, 7), { month: 'short' }))}</span>` : ''}
-    ${t.paid_now ? '<span class="tx-date">paid from bank</span>' : ''}${acctChip(t)}</span>`;
+    ${t.paid_now ? '<span class="tx-date">paid from bank</span>' : ''}${acctChip(t)}${p2pOf(t)?.memo ? `<span class="tx-memo">“${esc(p2pOf(t).memo)}”</span>` : ''}</span>`;
+}
+
+// Who a Zelle payment was from or to, and its note, from the bank's description:
+//   ZELLE FROM JANE DOE ON 11/16 REF # WFCT22WQ6DT9 ELECTRICITY   (Wells Fargo, Bank of America, Chase)
+//   Zelle payment from JANE DOE for "Rent"
+//   JANE DOE ON 12/02   (Bank of America, money in, filed under Zelle & Venmo)
+function p2pOf(t) {
+  const name = (t.name || '').trim();
+  let m = name.match(/^zelle (?:payment )?(from|to) (.+?) on \d{2}\/\d{2}(?:\s+ref\s*#\s*\S+)?\s*(.*)$/i);
+  if (m) return { dir: m[1].toLowerCase(), who: m[2], memo: m[3].trim() };
+  m = name.match(/^zelle (?:payment )?(from|to) (.+?)(?: for "([^"]*)")?$/i);
+  if (m) return { dir: m[1].toLowerCase(), who: m[2], memo: (m[3] || '').trim() };
+  m = t.category === 'Zelle & Venmo' && name.match(/^([a-z][a-z .'-]*) on \d{2}\/\d{2}$/i);
+  if (m) return { dir: t.amount < 0 ? 'from' : 'to', who: m[1], memo: '' };
+  return null;
 }
 
 // The card or account a charge went on: a tiny card in its Accounts-page color, short name, last four
@@ -786,7 +801,7 @@ const acctChip = (t) => (t.account ? `<span class="chip-acct"><span class="mini-
 
 function txRow(t, { showDate = false, withYear } = {}) {
   return `<button class="row" data-id="${esc(t.id)}">${tile(t)}
-    <span class="grow"><span class="title ellipsis" style="display:block">${esc(nice(t.merchant || t.name))}${t.pending ? '<span class="tag">pending</span>' : ''}${t.refunded_on ? '<span class="tag">refunded</span>' : ''}</span>
+    <span class="grow"><span class="title ellipsis" style="display:block">${esc(p2pOf(t) ? `Zelle ${p2pOf(t).dir} ${nice(p2pOf(t).who)}` : nice(t.merchant || t.name))}${t.pending ? '<span class="tag">pending</span>' : ''}${t.refunded_on ? '<span class="tag">refunded</span>' : ''}</span>
       ${txMeta(t, showDate, withYear)}</span>
     <span class="amount ${t.amount < 0 ? 'in' : ''}${t.refunded_on ? ' refunded' : ''}">${txAmt(t.amount)}</span></button>`;
 }
