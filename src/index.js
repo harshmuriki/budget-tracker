@@ -61,7 +61,7 @@ const routes = [];
 const route = (method, pattern, handler) => routes.push({ method, re: new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`), handler });
 
 // ---------- Overview / insights ----------
-route('GET', '/api/overview', (env, req, url) => overview(env, url.searchParams.get('month')));
+route('GET', '/api/overview', (env, req, url) => overview(env, monthOfParam(url.searchParams)));
 route('GET', '/api/months', (env) => monthlyTotals(env));
 route('GET', '/api/investments', (env) => investments(env));
 route('GET', '/api/investments/history', (env) => investmentHistory(env));
@@ -86,13 +86,21 @@ const TX_SORTS = {
   low: 'ABS(t.amount) ASC, t.date DESC, t.id',
 };
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
+const isMonth = (s) => /^\d{4}-(0[1-9]|1[0-2])$/.test(s || '');
+// The ?month= asked for (null if none); a malformed one is the caller's mistake (400)
+function monthOfParam(p) {
+  const m = p.get('month');
+  if (m && !isMonth(m)) throw Object.assign(new Error('month must be YYYY-MM'), { status: 400 });
+  return m || null;
+}
 
 // The WHERE clause shared by the transaction list and its summary
 function txFilters(p) {
   // A payment that paid off one charge at once, or a refund of a whole charge, shows as part of that charge
   const where = ['t.paid_for IS NULL', 't.refund_of IS NULL'];
   const args = [];
-  if (p.get('month')) { where.push(`${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ?`); args.push(`${p.get('month')}-01`, `${p.get('month')}-31`); }
+  const month = monthOfParam(p);
+  if (month) { where.push(`${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ?`); args.push(`${month}-01`, `${month}-31`); }
   if (isDate(p.get('from'))) { where.push(`${COUNT_DATE} >= ?`); args.push(p.get('from')); }
   if (isDate(p.get('to'))) { where.push(`${COUNT_DATE} <= ?`); args.push(p.get('to')); }
   if (p.get('category')) { where.push('t.category = ?'); args.push(p.get('category')); }
@@ -197,23 +205,22 @@ route('PUT', '/api/merchant-logo', async (env, req) => {
 });
 
 // ---------- Budgets ----------
-const monthOfParam = (url) => (/^\d{4}-\d{2}$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : null);
-
 route('GET', '/api/budgets', async (env, req, url) => ({
   categories: CATEGORIES.filter((c) => !NON_SPEND.includes(c)),
   // budgets and the groups inside them, so Activity can filter by "Living" or "Food"
   buckets: BUCKETS.map((b) => ({ key: b.key, color: b.color, cats: GROUPS.filter((g) => g.bucket === b.key).flatMap((g) => g.cats) })),
   groups: GROUPS.map((g) => ({ key: g.key, bucket: g.bucket, color: g.color, cats: g.cats })),
   // keys: 'bucket:Bills' and 'bucket:Living'; category limits are derived from these
-  budgets: (await budgetsFor(env.DB, monthOfParam(url) || monthOf(localDate(env)))).limits,
-  averages: await categoryAverages(env, monthOfParam(url)),
+  budgets: (await budgetsFor(env.DB, monthOfParam(url.searchParams) || monthOf(localDate(env)))).limits,
+  averages: await categoryAverages(env, monthOfParam(url.searchParams)),
 }));
 
 // Save budgets. With { month }, they apply to that month and every later one until a later month has
 // its own; without it, they replace the starting budgets.
 route('PUT', '/api/budgets', async (env, req) => {
   const body = await req.json();
-  const month = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : null;
+  if (body.month && !isMonth(body.month)) return json({ error: 'month must be YYYY-MM' }, 400);
+  const month = body.month || null;
   const stmts = [];
   for (const [category, limit] of Object.entries(body)) {
     if (!BUDGET_KEYS.includes(category) && category !== INCOME_KEY) continue;
