@@ -145,11 +145,15 @@ route('GET', '/api/transactions/summary', async (env, req, url) => {
                    ROUND(SUM(CASE WHEN ${inn} THEN -t.amount ELSE 0 END), 2) AS inn, COUNT(*) AS n
                  ${base} GROUP BY ${COUNT_DATE} ORDER BY ${COUNT_DATE}`, ...args),
     all(env.DB, `SELECT t.category, ROUND(SUM(t.amount), 2) AS spent ${base} AND ${out} GROUP BY t.category ORDER BY spent DESC`, ...args),
-    first(env.DB, `SELECT MIN(t.date) AS first, MAX(t.date) AS last, COUNT(*) AS n ${base}`, ...args),
+    first(env.DB, `SELECT MIN(t.date) AS first, MAX(t.date) AS last, MIN(${COUNT_DATE}) AS countFirst, MAX(${COUNT_DATE}) AS countLast,
+                   COUNT(*) AS n ${base}`, ...args),
   ]);
+  // the bars go by the month each row counts in, so the range covers those dates (a charge moved
+  // to next month still gets its bar)
+  const today = localDate(env);
   return {
-    from: isDate(p.get('from')) ? p.get('from') : span?.first || null,
-    to: isDate(p.get('to')) ? p.get('to') : localDate(env),
+    from: isDate(p.get('from')) ? p.get('from') : span?.countFirst || null,
+    to: isDate(p.get('to')) ? p.get('to') : span?.countLast > today ? span.countLast : today,
     count: span?.n || 0,
     // the first and last transaction actually in view (the list shows years when these differ)
     first: span?.first || null,
