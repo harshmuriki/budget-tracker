@@ -1156,7 +1156,7 @@ function calMark(r) {
   if (r.tile_color) return `<i class="dotm" style="background:${r.tile_color}"></i>`;
   return `<i class="dotm" style="background:${catColor(r.category)}"></i>`;
 }
-const fmtShort = (n) => (n >= 1000 ? `$${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : `$${Math.round(n)}`);
+const fmtShort = (n) => (n < 0 ? `−${fmtShort(-n)}` : n >= 1000 ? `$${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : `$${Math.round(n)}`);
 const addMonthStr = (month, n) => { const [y, m] = month.split('-').map(Number); return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7); };
 
 // ================= activity =================
