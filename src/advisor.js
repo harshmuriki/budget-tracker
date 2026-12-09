@@ -40,6 +40,10 @@ const ruleLabel = (card, e) => {
   return `${rate} on ${e.categories.join(', ') || 'listed purchases'}`;
 };
 
+// Words in a purchase description that never name a merchant
+const HINT_STOP_WORDS = new Set(['the', 'and', 'for', 'from', 'with', 'about', 'some', 'buying', 'buy', 'bought', 'paying', 'pay',
+  'order', 'ordering', 'get', 'getting', 'new', 'online', 'store', 'dollars', 'usd', 'worth', 'this', 'that', 'our']);
+
 /** Rank your cards for a purchase described in plain words. */
 export async function rankCards(env, purchase) {
   if (!env.OPENAI_API_KEY) throw new Error('Add OPENAI_API_KEY to use Which card?');
@@ -49,8 +53,10 @@ export async function rankCards(env, purchase) {
   const cards = await yourCards(env.DB);
   if (!cards.length) throw new Error('No cards linked yet');
 
-  // How your past purchases at the merchant were categorized (words of 3+ letters as merchant guesses)
-  const words = [...new Set(purchase.toLowerCase().match(/[a-z0-9&']{3,}/g) || [])].slice(0, 6);
+  // How your past purchases at the merchant were categorized (up to 3 words of 3+ letters as merchant guesses,
+  // leaving out numbers and filler words: each one is a full scan of transactions)
+  const words = [...new Set(purchase.toLowerCase().match(/[a-z0-9&']{3,}/g) || [])]
+    .filter((w) => /[a-z]/.test(w) && !HINT_STOP_WORDS.has(w)).slice(0, 3);
   const history = [];
   for (const w of words) {
     const rows = await all(env.DB, `SELECT merchant, category, COUNT(*) AS n FROM transactions

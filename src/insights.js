@@ -260,9 +260,10 @@ export async function recurring(env) {
 }
 
 // Monthly and yearly charges land on the same day of the month (clamped for short months);
-// weekly ones every 7 days
+// weekly ones every 7 days. No usable last date: no next date (null)
 function nextChargeDate(lastDate, cadence, gap) {
   const d = new Date(`${lastDate}T00:00:00Z`);
+  if (!lastDate || Number.isNaN(d.getTime())) return null;
   if (cadence === 'weekly') return new Date(d.getTime() + 7 * 864e5).toISOString().slice(0, 10);
   if (cadence !== 'monthly' && cadence !== 'yearly') return new Date(d.getTime() + gap * 864e5).toISOString().slice(0, 10);
   const months = cadence === 'yearly' ? 12 : 1;
