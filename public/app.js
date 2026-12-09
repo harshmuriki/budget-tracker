@@ -2470,8 +2470,25 @@ function drawInvChart(el, months) {
     if (hv) g += `<rect x="${x.toFixed(1)}" y="${(padT + ih - hd - hv - 1).toFixed(1)}" width="${barW.toFixed(1)}" height="${hv.toFixed(1)}" rx="1.5" fill="var(--pos)"><title>${esc(monthName(m.month))}: ${fmt(m.dividends)} in dividends</title></rect>`;
     if (m.deposits) g += `<text class="v" x="${(x + barW / 2).toFixed(1)}" y="${(padT + ih - hd - hv - 6).toFixed(1)}" text-anchor="middle">${esc(fmtShort(m.deposits))}</text>`;
     g += `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 4}" text-anchor="middle">${esc(monthName(m.month, { month: 'short' }))}</text>`;
+    // the whole column is the tap target, so a short bar is still easy to hit
+    if (m.items?.length) g += `<rect class="bar-hit" data-i="${i}" x="${(i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H}" fill="transparent"><title>${esc(monthName(m.month))}</title></rect>`;
   });
   el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Money added each month">${g}</svg>`;
+  el.onclick = (e) => { const hit = e.target.closest('.bar-hit'); if (hit) openInvMonth(months[Number(hit.dataset.i)]); };
+}
+
+// Tap a month's bar: the deposits, withdrawals and dividends that make it up
+function openInvMonth(m) {
+  const kinds = { deposit: ['Deposit', 'pos'], withdrawal: ['Withdrawal', 'neg'], dividend: ['Dividend', 'pos'] };
+  const items = [...m.items].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const sums = [m.deposits && `${fmt(m.deposits)} deposited`, m.withdrawals && `${fmt(m.withdrawals)} taken out`, m.dividends && `${fmt(m.dividends)} in dividends`].filter(Boolean).join(' · ');
+  openSheet(`<div class="sheet-head"><div class="grow"><div class="title">${esc(monthName(m.month))}</div><div class="meta">${esc(sums)}</div></div></div>
+    <div class="rows sheet-rows">${items.map((t) => {
+      const [label, tone] = kinds[t.kind];
+      return `<div><span class="inv-kind ${tone}">${label}</span>
+        <span class="grow ellipsis">${esc(nice(t.name))}<span class="meta" style="display:block">${esc(shortDay(t.date))}${t.account ? ` · ${esc(t.account)}` : ''}</span></span>
+        <span class="amount ${tone === 'pos' ? 'in' : ''}">${t.amount < 0 ? '−' : '+'}${fmt(Math.abs(t.amount))}</span></div>`;
+    }).join('')}</div>`);
 }
 
 async function renderSettings() {

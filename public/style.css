@@ -1093,3 +1093,6 @@ input:focus, select:focus { outline: none; border-color: var(--accent); box-shad
 .row-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .row-title .btn { text-transform: none; letter-spacing: 0; font-size: 13px; }
 .card-perks a.src { width: auto; display: inline; color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
+
+.bar-hit { cursor: pointer; }
+.sheet-rows > * { padding-left: 0; padding-right: 0; }

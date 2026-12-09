@@ -427,15 +427,18 @@ export async function investments(env) {
   })).sort((a, b) => b.value - a.value);
 
   const monthOfDate = (d) => d.slice(0, 7);
+  const acctName = Object.fromEntries(accts.map((a) => [a.account_id, a.name]));
   const byMonth = {};
   let deposited = 0; let withdrawn = 0; let dividends = 0;
   const prices = await transferPrices(db, mine, sec);
   for (const t of mine) {
-    const m = (byMonth[monthOfDate(t.date)] ||= { month: monthOfDate(t.date), deposits: 0, withdrawals: 0, dividends: 0 });
+    const m = (byMonth[monthOfDate(t.date)] ||= { month: monthOfDate(t.date), deposits: 0, withdrawals: 0, dividends: 0, items: [] });
     const moved = moneyIn(t, prices);
-    if (moved > 0) { m.deposits += moved; deposited += moved; }
-    else if (moved < 0) { m.withdrawals -= moved; withdrawn -= moved; }
-    else if (t.subtype === 'dividend' || t.subtype === 'interest' || t.subtype === 'qualified dividend' || t.subtype === 'non-qualified dividend') { m.dividends -= t.amount; dividends -= t.amount; }
+    // what makes up the month's bar, so tapping it can list them
+    const item = (kind, amount) => m.items.push({ date: t.date, name: t.name, kind, amount: round(amount), account: acctName[t.account_id] || '' });
+    if (moved > 0) { m.deposits += moved; deposited += moved; item('deposit', moved); }
+    else if (moved < 0) { m.withdrawals -= moved; withdrawn -= moved; item('withdrawal', moved); }
+    else if (t.subtype === 'dividend' || t.subtype === 'interest' || t.subtype === 'qualified dividend' || t.subtype === 'non-qualified dividend') { m.dividends -= t.amount; dividends -= t.amount; item('dividend', -t.amount); }
   }
   const months = Object.values(byMonth).sort((a, b) => (a.month < b.month ? -1 : 1))
     .map((m) => ({ ...m, deposits: round(m.deposits), withdrawals: round(m.withdrawals), dividends: round(m.dividends) }));
