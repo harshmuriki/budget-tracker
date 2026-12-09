@@ -173,7 +173,7 @@ route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
   // countIn: 'YYYY-MM', the month this one counts toward in budgets (it can be the month before or after)
   const { category, applyToMerchant, countIn } = await req.json();
   if (category !== undefined && !CATEGORIES.includes(category)) return json({ error: 'Unknown category' }, 400);
-  if (countIn !== undefined && !/^\d{4}-\d{2}$/.test(countIn)) return json({ error: 'countIn must be YYYY-MM' }, 400);
+  if (countIn !== undefined && !isMonth(countIn)) return json({ error: 'countIn must be YYYY-MM' }, 400);
   const tx = await first(env.DB, 'SELECT merchant, date FROM transactions WHERE id=?', params.id);
   if (!tx) return json({ error: 'Not found' }, 404);
   const stmts = [];
