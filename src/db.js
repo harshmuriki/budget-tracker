@@ -16,6 +16,8 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS tx_account ON transactions(account_id)`,
   // For pairing (src/sync.js pairTransactions): one account's rows in a date window
   `CREATE INDEX IF NOT EXISTS tx_account_date ON transactions(account_id, date)`,
+  // A connection's row count (the first-sync progress in /api/items/:id/sync)
+  `CREATE INDEX IF NOT EXISTS tx_item ON transactions(item_id)`,
   `CREATE TABLE IF NOT EXISTS holdings (
     account_id TEXT, security_id TEXT, symbol TEXT, name TEXT, quantity REAL, value REAL,
     PRIMARY KEY (account_id, security_id))`,
@@ -24,6 +26,7 @@ const SCHEMA = [
     id TEXT PRIMARY KEY, item_id TEXT, account_id TEXT, security_id TEXT, date TEXT, name TEXT,
     type TEXT, subtype TEXT, amount REAL, quantity REAL, price REAL)`,
   `CREATE INDEX IF NOT EXISTS inv_date ON inv_transactions(date)`,
+  `CREATE INDEX IF NOT EXISTS inv_item ON inv_transactions(item_id)`, // has this connection any history yet
   // Daily closing prices for held tickers (for the value-over-time chart)
   `CREATE TABLE IF NOT EXISTS prices (ticker TEXT NOT NULL, date TEXT NOT NULL, close REAL, PRIMARY KEY (ticker, date))`,
   `CREATE TABLE IF NOT EXISTS securities (
