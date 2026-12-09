@@ -262,7 +262,7 @@ async function api(path, opts = {}) {
   }
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) { store.set('pw', null); renderLogin(data.login); throw new Error('Wrong password'); }
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  if (!res.ok) throw new Error(data.error || res.statusText || `Request failed (${res.status})`);
   return data;
 }
 

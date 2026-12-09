@@ -117,7 +117,7 @@ export async function sessionUser(req, env) {
 // Old links carried a #/ route; those become the same path.
 const safeNext = (v) => {
   const p = String(v || '').replace(/^#(?=\/)/, '');
-  return /^\/(?!\/)[\w\-/?=&%.+:]*$/.test(p) ? p : '/';
+  return /^\/(?!\/)[\w\-/?=&%.+:!*'(),~]*$/.test(p) ? p : '/';
 };
 
 function page(status, title, text) {
