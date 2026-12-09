@@ -841,7 +841,7 @@ async function renderOverview() {
   const other = ov.groups.filter((g) => g.spent > 0 && !budgeted.some((b) => b.key === g.bucket));
   const today = todayStr();
   const in30 = new Date(Date.now() + 30 * 864e5).toLocaleDateString('en-CA');
-  const soon = rec.items.filter((r) => r.nextDate >= today && r.nextDate <= in30).sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1)).slice(0, 5);
+  const soon = rec.items.filter((r) => r.nextDate && r.nextDate >= today && r.nextDate <= in30).sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1)).slice(0, 5);
   const compare = ov.prevLivingToDate
     ? `Living: <b class="${diff > 0 ? 'neg' : 'pos'}">${fmt(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'}</b> than ${prevName}${ov.isCurrent ? ` by ${monthName(shiftMonth(ov.month, -1), { month: 'short' })} ${Math.min(ov.dayNum, daysInMonthOf(shiftMonth(ov.month, -1)))}` : ''}`
     : `Nothing recorded for ${prevName}`;
@@ -994,12 +994,13 @@ async function renderRecurring() {
   const rec = await api('/api/recurring');
   renderNav('recurring');
   const today = todayStr();
-  const upcoming = [...rec.items].sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1));
+  // charges with no known next date sort last, under Later
+  const upcoming = [...rec.items].sort((a, b) => (!a.nextDate ? 1 : !b.nextDate ? -1 : a.nextDate < b.nextDate ? -1 : 1));
   const in7 = new Date(Date.now() + 7 * 864e5).toLocaleDateString('en-CA');
   const groups = [
-    ['Next 7 days', upcoming.filter((r) => r.nextDate >= today && r.nextDate <= in7)],
-    ['Later', upcoming.filter((r) => r.nextDate > in7)],
-    ['Overdue or late', upcoming.filter((r) => r.nextDate < today)],
+    ['Next 7 days', upcoming.filter((r) => r.nextDate && r.nextDate >= today && r.nextDate <= in7)],
+    ['Later', upcoming.filter((r) => !r.nextDate || r.nextDate > in7)],
+    ['Overdue or late', upcoming.filter((r) => r.nextDate && r.nextDate < today)],
   ].filter(([, list]) => list.length);
 
   $app.innerHTML = `${pageHead('Recurring', { sub: 'Subscriptions and bills found in your history' })}
@@ -1010,10 +1011,10 @@ async function renderRecurring() {
     ${rec.items.length ? '<section class="card rcal tint-gold" id="rcal"></section>' : ''}
     ${groups.length ? groups.map(([label, list]) => `<div class="section-title">${label}</div>
       <section class="card"><div class="rows">${list.map((r) => `
-        <div class="rec-row"><a href="/activity?merchant=${encodeURIComponent(r.merchant)}"><span class="cal">${esc(monthName(r.nextDate.slice(0, 7), { month: 'short' }))}<b>${Number(r.nextDate.slice(8))}</b></span>
+        <div class="rec-row"><a href="/activity?merchant=${encodeURIComponent(r.merchant)}"><span class="cal">${r.nextDate ? `${esc(monthName(r.nextDate.slice(0, 7), { month: 'short' }))}<b>${Number(r.nextDate.slice(8))}</b>` : '<b>?</b>'}</span>
           ${tile(r, true)}
           <span class="grow ellipsis"><span class="title">${esc(nice(r.merchant))}</span>
-            <span class="tx-meta"><span class="ellipsis">${esc(r.cadence)}${r.variable ? ', amount varies' : ''} · last ${esc(shortDate(r.lastDate))}</span>${acctChip(r)}</span></span>
+            <span class="tx-meta"><span class="ellipsis">${esc(r.cadence)}${r.variable ? ', amount varies' : ''}${r.lastDate ? ` · last ${esc(shortDate(r.lastDate))}` : ''}</span>${acctChip(r)}</span></span>
           <span class="amount">${fmt(r.amount)}</span></a>
           <button class="icon-btn rec-hide" data-hide-rec="${esc(r.merchant)}" aria-label="${esc(nice(r.merchant))} is not recurring" title="Not recurring">${icon('x')}</button></div>`).join('')}</div></section>`).join('')
       : '<section class="card empty">No recurring charges found yet</section>'}
@@ -1040,8 +1041,10 @@ function chargeDates(r, month) {
   const [y, m] = month.split('-').map(Number);
   const start = `${month}-01`;
   const end = `${month}-${String(daysInMonthOf(month)).padStart(2, '0')}`;
-  const base = new Date(`${r.lastDate}T00:00:00Z`);
+  // projected from the last charge, else from the predicted next one; neither known: none shown
+  const base = new Date(`${r.lastDate || r.nextDate}T00:00:00Z`);
   const out = [];
+  if (Number.isNaN(base.getTime())) return out;
   for (let k = 0; k < 600; k++) {
     let d;
     const stepDays = { weekly: 7, 'every 2 weeks': 14, 'twice a month': 15 }[r.cadence];
