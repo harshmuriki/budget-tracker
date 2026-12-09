@@ -109,7 +109,11 @@ function txFilters(p) {
   if (cats.length) { where.push(`t.category IN (${cats.map(() => '?').join(',')})`); args.push(...cats); }
   if (p.get('account')) { where.push('t.account_id = ?'); args.push(p.get('account')); }
   if (p.get('merchant')) { where.push('LOWER(t.merchant) = LOWER(?)'); args.push(p.get('merchant')); }
-  if (p.get('q')) { where.push('(t.merchant LIKE ? OR t.name LIKE ?)'); args.push(`%${p.get('q')}%`, `%${p.get('q')}%`); }
+  if (p.get('q')) {
+    // % and _ in the search are plain characters, not wildcards
+    const q = `%${p.get('q').replace(/[\\%_]/g, '\\$&')}%`;
+    where.push("(t.merchant LIKE ? ESCAPE '\\' OR t.name LIKE ? ESCAPE '\\')"); args.push(q, q);
+  }
   return { where, args, hasCategory: Boolean(p.get('category') || cats.length) };
 }
 
