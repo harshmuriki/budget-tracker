@@ -838,7 +838,7 @@ async function renderOverview() {
   const broken = ov.items.filter((i) => i.status !== 'ok');
   // Each budget (Bills, Living) is a parent block; what it covers is nested underneath
   const budgeted = ov.buckets.filter((b) => b.limit);
-  const other = ov.buckets.some((b) => b.limit) ? [] : ov.groups.filter((g) => g.spent > 0);
+  const other = ov.groups.filter((g) => g.spent > 0 && !budgeted.some((b) => b.key === g.bucket));
   const today = todayStr();
   const in30 = new Date(Date.now() + 30 * 864e5).toLocaleDateString('en-CA');
   const soon = rec.items.filter((r) => r.nextDate >= today && r.nextDate <= in30).sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1)).slice(0, 5);
