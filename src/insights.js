@@ -36,7 +36,7 @@ export async function netWorth(db) {
   let liabilities = 0;
   for (const a of accts) {
     const v = a.current || 0;
-    if (a.type === 'credit' || a.type === 'loan') liabilities += Math.abs(v);
+    if (a.type === 'credit' || a.type === 'loan') liabilities += v; // Plaid: negative = a credit the bank owes you
     else assets += v;
   }
   return { assets: round(assets), liabilities: round(liabilities), total: round(assets - liabilities) };

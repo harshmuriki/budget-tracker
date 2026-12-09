@@ -2011,12 +2011,12 @@ const consentWhat = (s) => s.split(',').map((p) => ({ investments: 'your investm
 
 function paymentCard(a, inst) {
   const owed = a.type === 'credit' || a.type === 'loan';
-  const bal = owed ? Math.abs(a.current || 0) : (a.current || 0);
-  const util = owed && a.credit_limit ? Math.min(bal / a.credit_limit, 1) : null;
+  const bal = a.current || 0;
+  const util = owed && a.credit_limit ? Math.min(Math.max(bal, 0) / a.credit_limit, 1) : null;
   return `<div class="pcard ${cardStyle(a, inst)}"${cardColor(a.color)}>
     <div class="top"><div><div class="inst">${esc(inst)}</div><div class="acct ellipsis">${esc(a.name)}</div></div>${a.type === 'credit' || a.type === 'depository' ? '<span class="chip"></span>' : ''}</div>
     <div><div class="small" style="opacity:.8">${owed ? 'Balance' : a.type === 'investment' ? 'Value' : 'Available'}</div>
-      <div class="bal">${fmt(owed ? bal : (a.available ?? bal))}</div>
+      <div class="bal">${fmt(owed || a.type === 'investment' ? bal : (a.available ?? bal))}</div>
       ${dueLine(a) ? `<div class="small due">${esc(dueLine(a))}</div>` : ''}
       ${util != null ? `<div class="util"><span style="width:${util * 100}%"></span></div>` : ''}</div>
     <div class="bottom"><span class="mask">···· ${esc(a.mask)}</span><span>${util != null ? `${fmt(a.credit_limit)} limit` : esc(a.subtype || a.type)}</span></div>
@@ -2152,7 +2152,7 @@ async function renderAccounts() {
         : it.needs_consent ? `<div class="notice">${icon('plus')}<div class="grow">More from ${esc(it.institution)}<div class="meta">Allow ${esc(consentWhat(it.needs_consent))}. It's a quick bank login and uses no new connection.</div></div><button class="btn" data-fix="${esc(it.item_id)}">Allow</button></div>` : ''}
       <section class="card"><div class="rows">
         ${accounts.filter((a) => a.item_id === it.item_id).map((a) => {
-          const bal = (a.type === 'credit' || a.type === 'loan') ? -Math.abs(a.current || 0) : (a.current || 0);
+          const bal = (a.type === 'credit' || a.type === 'loan') ? -(a.current || 0) : (a.current || 0);
           const hs = holdings.filter((h) => h.account_id === a.account_id);
           return `<div style="${a.hidden ? 'opacity:.5' : ''}"><span class="grow" style="min-width:0"><span class="acct-name"><span class="ellipsis">${esc(a.name)}</span><span class="muted mono">····${esc(a.mask)}</span></span>
               <span class="meta" style="display:block">${esc(a.subtype || a.type)}${dueLine(a) ? ` · ${esc(dueLine(a))}` : ''}${a.hidden ? ' · hidden from totals' : ''}</span></span>
