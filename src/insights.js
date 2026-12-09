@@ -341,6 +341,8 @@ function median(arr) {
  * or transfers with no security attached (Robinhood). Shares moved in from (or out to) another brokerage
  * count at what they were worth that day: the transfer's amount, else quantity x its price, else quantity x
  * that day's close (prices, from transferPrices), since brokerages send these with amount and price 0.
+ * A brokerage's IRA match (Robinhood sends it as a contribution named "...(IRA Match)...") is the brokerage's
+ * money, not yours, so it counts as gain.
  */
 const MONEY_SUBTYPES = ['deposit', 'withdrawal', 'contribution', 'distribution'];
 function moneyIn(t, prices) {
@@ -349,6 +351,7 @@ function moneyIn(t, prices) {
     const price = t.price > 0 ? t.price : prices?.get(t) || 0;
     return dir * (t.amount ? Math.abs(t.amount) : Math.abs(t.quantity || 0) * price);
   }
+  if (/\bIRA Match\b/i.test(t.name || '')) return 0;
   const money = (t.type === 'cash' && MONEY_SUBTYPES.includes(t.subtype)) || (t.type === 'transfer' && !t.security_id);
   return money ? -(t.amount || 0) : 0; // Plaid: money into the account is negative
 }
