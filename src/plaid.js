@@ -18,9 +18,10 @@ export async function plaid(env, path, body = {}) {
   return json;
 }
 
-// Errors that mean the user has to reconnect the bank in Plaid Link (update mode)
+// Errors that mean the user has to reconnect the bank in Plaid Link (update mode).
+// (PENDING_EXPIRATION is a webhook, not an error: src/webhooks.js handles it.)
 export const RECONNECT_CODES = new Set([
-  'ITEM_LOGIN_REQUIRED', 'PENDING_EXPIRATION', 'ACCESS_NOT_GRANTED', 'NO_ACCOUNTS', 'USER_PERMISSION_REVOKED',
+  'ITEM_LOGIN_REQUIRED', 'ITEM_LOCKED', 'INVALID_CREDENTIALS', 'ACCESS_NOT_GRANTED', 'NO_ACCOUNTS', 'USER_PERMISSION_REVOKED',
 ]);
 
 // Set by the PENDING_EXPIRATION / PENDING_DISCONNECT webhooks. The connection still works until then, so a
