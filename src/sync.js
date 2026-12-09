@@ -1,4 +1,4 @@
-import { plaid, RECONNECT_CODES } from './plaid.js';
+import { plaid, RECONNECT_CODES, EXPIRING } from './plaid.js';
 import { categorize, countsInFromMemo } from './categories.js';
 import { all, first, batchChunks, nowIso } from './db.js';
 import { cleanName, wireName } from './names.js';
@@ -82,6 +82,10 @@ function txRow(t, itemId, rules, stamp) {
   ];
 }
 
+// A sync that worked clears the item's error, except the "access ends soon" warning (bind EXPIRING twice):
+// the connection keeps working until it expires, so that one stays until you reconnect.
+const OK_STATUS = `status = CASE WHEN last_error = ? THEN status ELSE 'ok' END, last_error = CASE WHEN last_error = ? THEN last_error END`;
+
 /**
  * Sync one item. Pulls up to maxPages pages of /transactions/sync (500 each) so a single
  * Worker invocation stays small; call again while `hasMore` is true.
@@ -94,7 +98,7 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
   try {
     if (item.kind === 'investments') {
       await saveHoldings(env, item);
-      await db.prepare("UPDATE items SET status='ok', last_error=NULL, last_sync=? WHERE item_id=?").bind(stamp, item.item_id).run();
+      await db.prepare(`UPDATE items SET ${OK_STATUS}, last_sync=? WHERE item_id=?`).bind(EXPIRING, EXPIRING, stamp, item.item_id).run();
       return { added: [], hasMore: false };
     }
 
@@ -147,7 +151,7 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
       ).bind(t.pending_transaction_id, t.transaction_id));
     }
     for (const r of removed) stmts.push(db.prepare('DELETE FROM transactions WHERE id=?').bind(r.transaction_id));
-    stmts.push(db.prepare("UPDATE items SET cursor=?, status='ok', last_error=NULL, last_sync=? WHERE item_id=?").bind(cursor, stamp, item.item_id));
+    stmts.push(db.prepare(`UPDATE items SET cursor=?, ${OK_STATUS}, last_sync=? WHERE item_id=?`).bind(cursor, EXPIRING, EXPIRING, stamp, item.item_id));
     await batchChunks(db, stmts);
     // pairs only change when transactions do (most syncs bring nothing new)
     if (added.length || modified.length || removed.length) await pairTransactions(db);
