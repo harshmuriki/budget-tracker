@@ -72,7 +72,8 @@ export async function researchCard(env, account) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     console.error('openai research', res.status, data.error?.message);
-    throw new Error(res.status === 401 ? 'OpenAI rejected the API key' : `OpenAI error ${res.status}`);
+    throw new Error(res.status === 401 ? 'OpenAI rejected the API key' : res.status === 429 ? 'OpenAI is busy or out of credit. Try again later.'
+      : `OpenAI error ${res.status}${data.error?.message ? `: ${data.error.message}` : ''}`);
   }
   console.log('card research usage', account.account_id, JSON.stringify(data.usage));
 
@@ -80,10 +81,14 @@ export async function researchCard(env, account) {
   const msg = [...(data.output || [])].reverse().find((o) => o.type === 'message');
   const part = msg?.content?.find((c) => c.type === 'output_text');
   if (!part) throw new Error(msg?.content?.find((c) => c.type === 'refusal') ? 'The lookup was refused' : 'No answer from the lookup');
-  const out = JSON.parse(part.text);
+  let out;
+  try { out = JSON.parse(part.text); } catch { throw new Error(data.status === 'incomplete' ? 'The lookup was cut off before it finished' : 'The lookup gave an unreadable answer'); }
   const cited = (part.annotations || []).filter((a) => a.type === 'url_citation').map((a) => a.url);
   // Sources: bare links only (the model sometimes adds a description after the URL), no tracking parameters
-  const clean = (u) => String(u).trim().split(/\s/)[0].replace(/[?&]utm_[^&#]+/g, '');
+  const clean = (u) => {
+    const s = String(u).trim().split(/\s/)[0];
+    try { const x = new URL(s); [...x.searchParams.keys()].filter((k) => k.startsWith('utm_')).forEach((k) => x.searchParams.delete(k)); return x.href; } catch { return s; }
+  };
   out.sources = [...new Set([...(out.sources || []), ...cited].map(clean))].filter((u) => /^https?:\/\/\S+$/.test(u)).slice(0, 8);
   // An "Other"-only entry with no merchant is either the base rate restated or a conditional bonus on
   // "everyday purchases" (a day of the month, an optional setting); the latter is kept as a perk line, not a rate
