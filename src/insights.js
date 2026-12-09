@@ -1,17 +1,19 @@
-import { all, first, localDate, monthOf, addMonths, daysInMonth, budgetsFor, LOGO_SQL, PREFS_JOIN, COUNT_DATE } from './db.js';
+import { all, first, localDate, monthOf, addMonths, daysInMonth, budgetsFor, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED } from './db.js';
 import { NON_SPEND, GROUPS, BUCKETS, allocate } from './categories.js';
 
 // Spending = card/bank transactions on visible accounts, excluding income and transfers.
 // Spending is dated by COUNT_DATE, so a payment you moved to another month counts there.
-const SPEND_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN (${NON_SPEND.map(() => '?').join(',')})`;
+// A fully refunded charge and its refund count nowhere, as on Activity.
+const SPEND_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN (${NON_SPEND.map(() => '?').join(',')}) AND ${NOT_REFUNDED}`;
 
 export async function spendByCategory(db, fromDate, toDate) {
+  // the t.date window (a budget month is never more than 2 months from the date) lets the date index do the work
   return all(db,
     `SELECT t.category, ROUND(SUM(t.amount), 2) AS spent, COUNT(*) AS n
      FROM transactions t JOIN accounts a ON a.account_id=t.account_id
-     WHERE ${SPEND_WHERE} AND ${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ?
+     WHERE ${SPEND_WHERE} AND ${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ? AND t.date >= ? AND t.date <= ?
      GROUP BY t.category ORDER BY spent DESC`,
-    ...NON_SPEND, fromDate, toDate);
+    ...NON_SPEND, fromDate, toDate, `${addMonths(monthOf(fromDate), -3)}-01`, `${addMonths(monthOf(toDate), 3)}-31`);
 }
 
 // The Living budget's categories: the Overview's trend follows day-to-day spending, not bills
@@ -78,13 +80,14 @@ export async function overview(env, month) {
              FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
              WHERE ${INCOME_WHERE} AND ${IN_DATES}
              GROUP BY t.merchant ORDER BY amount DESC`, ...inDates(m, m));
-  const [incomeSources, prevIncomeSources, prevIncome, avgIncome] = await Promise.all([
+  const [incomeSources, prevIncomeSources, prevIncome, avgIncome, incomeMonths] = await Promise.all([
     sourcesIn(month),
     sourcesIn(prev),
     first(db, `SELECT ROUND(-SUM(t.amount), 2) AS v FROM transactions t JOIN accounts a ON a.account_id=t.account_id
                WHERE ${INCOME_WHERE} AND ${IN_DATES}`, ...inDates(prev, prev)),
-    first(db, `SELECT ROUND(-SUM(t.amount) / 3, 2) AS v FROM transactions t JOIN accounts a ON a.account_id=t.account_id
+    first(db, `SELECT -SUM(t.amount) AS v FROM transactions t JOIN accounts a ON a.account_id=t.account_id
                WHERE ${INCOME_WHERE} AND ${IN_DATES}`, ...inDates(addMonths(month, -3), prev)),
+    monthsWithData(db, addMonths(month, -3), prev),
   ]);
 
   const { limits, since } = budgets;
@@ -99,7 +102,7 @@ export async function overview(env, month) {
     // the trend chart is Living only, so its comparison is too
     prevLivingToDate: round(prevToDate.filter((c) => LIVING_CATS.includes(c.category)).reduce((s, c) => s + c.spent, 0)),
     categories, cumulative: isCurrent ? cumulative.slice(0, dayNum) : cumulative, prevCumulative,
-    incomeSources, prevIncome: prevIncome?.v || 0, avgIncome: avgIncome?.v || 0,
+    incomeSources, prevIncome: prevIncome?.v || 0, avgIncome: round((avgIncome?.v || 0) / incomeMonths),
     // last month's payers not seen yet this month: expected around the same day
     expectedIncome: isCurrent ? prevIncomeSources
       .filter((r) => r.amount > 0 && !incomeSources.some((c) => c.merchant === r.merchant))
@@ -160,8 +163,18 @@ export async function categoryAverages(env, month) {
   const thisMonth = month || monthOf(localDate(env));
   const from = `${addMonths(thisMonth, -3)}-01`;
   const to = `${addMonths(thisMonth, -1)}-31`;
-  const rows = await spendByCategory(env.DB, from, to);
-  return Object.fromEntries(rows.map((r) => [r.category, round(r.spent / 3)]));
+  const [rows, n] = await Promise.all([spendByCategory(env.DB, from, to), monthsWithData(env.DB, addMonths(thisMonth, -3), addMonths(thisMonth, -1))]);
+  return Object.fromEntries(rows.map((r) => [r.category, round(r.spent / n)]));
+}
+
+// How many months from..to (YYYY-MM) come after the first transaction, at least 1, so an average
+// over a window that starts before there was any history isn't spread over the empty months
+async function monthsWithData(db, from, to) {
+  const r = await first(db, 'SELECT MIN(date) AS d FROM transactions');
+  const start = r?.d ? monthOf(r.d) : to;
+  let n = 0;
+  for (let m = from; m <= to; m = addMonths(m, 1)) if (m >= start) n++;
+  return Math.max(1, n);
 }
 
 /** Finds charges that repeat on a regular schedule (subscriptions, bills). */
@@ -249,9 +262,10 @@ export async function recurring(env) {
 }
 
 // Monthly and yearly charges land on the same day of the month (clamped for short months);
-// weekly ones every 7 days
+// weekly ones every 7 days. No usable last date: no next date (null)
 function nextChargeDate(lastDate, cadence, gap) {
   const d = new Date(`${lastDate}T00:00:00Z`);
+  if (!lastDate || Number.isNaN(d.getTime())) return null;
   if (cadence === 'weekly') return new Date(d.getTime() + 7 * 864e5).toISOString().slice(0, 10);
   if (cadence !== 'monthly' && cadence !== 'yearly') return new Date(d.getTime() + gap * 864e5).toISOString().slice(0, 10);
   const months = cadence === 'yearly' ? 12 : 1;
@@ -324,12 +338,34 @@ function median(arr) {
 /**
  * Money you put into (+) or took out of (-) an investment account by this transaction, else 0.
  * Brokerages label it differently: cash deposits/withdrawals (Fidelity), IRA contributions/distributions,
- * or transfers with no security attached (Robinhood). A transfer of shares carries a security and isn't money.
+ * or transfers with no security attached (Robinhood). Shares moved in from (or out to) another brokerage
+ * count at what they were worth that day: the transfer's amount, else quantity x its price, else quantity x
+ * that day's close (prices, from transferPrices), since brokerages send these with amount and price 0.
  */
 const MONEY_SUBTYPES = ['deposit', 'withdrawal', 'contribution', 'distribution'];
-function moneyIn(t) {
+function moneyIn(t, prices) {
+  if (t.type === 'transfer' && t.security_id) {
+    const dir = Math.sign(t.quantity || -t.amount || 0); // shares in: +
+    const price = t.price > 0 ? t.price : prices?.get(t) || 0;
+    return dir * (t.amount ? Math.abs(t.amount) : Math.abs(t.quantity || 0) * price);
+  }
   const money = (t.type === 'cash' && MONEY_SUBTYPES.includes(t.subtype)) || (t.type === 'transfer' && !t.security_id);
   return money ? -(t.amount || 0) : 0; // Plaid: money into the account is negative
+}
+
+// The close on the day (or the last one in the week before) for each share transfer sent with no amount or price,
+// from the stored daily prices, keyed by the transaction; cash-fund shares are $1. Unknown ones are left out (count 0).
+async function transferPrices(db, txs, sec) {
+  const prices = new Map();
+  await Promise.all(txs.filter((t) => t.type === 'transfer' && t.security_id && !t.amount && !(t.price > 0)).map(async (t) => {
+    const s = sec[t.security_id] || {};
+    if (s.is_cash) { prices.set(t, 1); return; }
+    if (!s.ticker) return;
+    const r = await first(db, 'SELECT close FROM prices WHERE ticker=? AND date <= ? AND date >= ? ORDER BY date DESC LIMIT 1',
+      s.ticker, t.date, addDays(t.date, -7));
+    if (r?.close > 0) prices.set(t, r.close);
+  }));
+  return prices;
 }
 
 /**
@@ -390,9 +426,10 @@ export async function investments(env) {
   const monthOfDate = (d) => d.slice(0, 7);
   const byMonth = {};
   let deposited = 0; let withdrawn = 0; let dividends = 0;
+  const prices = await transferPrices(db, mine, sec);
   for (const t of mine) {
     const m = (byMonth[monthOfDate(t.date)] ||= { month: monthOfDate(t.date), deposits: 0, withdrawals: 0, dividends: 0 });
-    const moved = moneyIn(t);
+    const moved = moneyIn(t, prices);
     if (moved > 0) { m.deposits += moved; deposited += moved; }
     else if (moved < 0) { m.withdrawals -= moved; withdrawn -= moved; }
     else if (t.subtype === 'dividend' || t.subtype === 'interest' || t.subtype === 'qualified dividend' || t.subtype === 'non-qualified dividend') { m.dividends -= t.amount; dividends -= t.amount; }
@@ -484,6 +521,9 @@ export async function investmentHistory(env) {
     priceBook[id] = book;
   }
 
+  // what shares transferred in were worth, from the closes just stored (the same values investments() uses)
+  const prices = await transferPrices(db, mine, sec);
+
   // Value = settled cash + the money market fund + shares at that day's price.
   // Every transaction moves cash by its amount (Plaid: positive = cash out), so a purchase leaves cash
   // the day it happens even when the money market sale that pays for it settles days later.
@@ -494,7 +534,7 @@ export async function investmentHistory(env) {
   const points = [];
   for (let d = start; d <= today; d = addDays(d, 1)) {
     for (const t of byDate[d] || []) {
-      invested += moneyIn(t);
+      invested += moneyIn(t, prices);
       cash -= t.amount || 0;
       if (t.security_id && (t.type === 'buy' || t.type === 'sell' || t.type === 'transfer')) {
         if (sec[t.security_id]?.is_cash) fund += t.quantity || 0;

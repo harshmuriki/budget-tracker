@@ -1,6 +1,6 @@
 // ---- Sign in with Pocket ID (OpenID Connect) ----
 // The Worker is its own OIDC client: /auth/login sends you to Pocket ID (authorization code + PKCE),
-// /auth/callback checks the ID token it returns and, if your email is on ALLOWED_EMAILS, sets a signed
+// /auth/callback checks the ID token it returns and, if your email is verified and on ALLOWED_EMAILS, sets a signed
 // session cookie that every /api request then accepts. Nothing is stored server-side: rotating
 // SESSION_SECRET signs everyone out.
 //
@@ -55,12 +55,17 @@ function setCookie(url, base, value, maxAge) {
 }
 
 // ---- the provider ----
+// Pocket ID down or unreachable: marked so the handlers show a friendly page instead of an error
+const unreachable = (e) => Object.assign(e instanceof Error ? e : new Error(e), { unavailable: true });
+
 let discovery = { at: 0, issuer: null, doc: null };
 async function provider(env) {
   if (discovery.issuer !== env.OIDC_ISSUER || Date.now() - discovery.at > 3600e3) {
-    const r = await fetch(`${env.OIDC_ISSUER.replace(/\/$/, '')}/.well-known/openid-configuration`);
-    if (!r.ok) throw new Error(`Pocket ID discovery failed (${r.status})`);
-    discovery = { at: Date.now(), issuer: env.OIDC_ISSUER, doc: await r.json() };
+    try {
+      const r = await fetch(`${env.OIDC_ISSUER.replace(/\/$/, '')}/.well-known/openid-configuration`);
+      if (!r.ok) throw new Error(`Pocket ID discovery failed (${r.status})`);
+      discovery = { at: Date.now(), issuer: env.OIDC_ISSUER, doc: await r.json() };
+    } catch (e) { throw unreachable(e); }
   }
   return discovery.doc;
 }
@@ -74,8 +79,13 @@ const ALGS = {
 async function signingKey(doc, kid, alg) {
   const fresh = Date.now() - jwks.at < 3600e3 && jwks.uri === doc.jwks_uri;
   if (!fresh || !jwks.keys.some((k) => k.kid === kid)) {
-    const r = await fetch(doc.jwks_uri);
-    jwks = { at: Date.now(), uri: doc.jwks_uri, keys: r.ok ? (await r.json()).keys || [] : [] };
+    let keys;
+    try {
+      const r = await fetch(doc.jwks_uri);
+      if (!r.ok) throw new Error(`Pocket ID keys request failed (${r.status})`);
+      keys = (await r.json()).keys || [];
+    } catch (e) { throw unreachable(e); }
+    jwks = { at: Date.now(), uri: doc.jwks_uri, keys };
   }
   const jwk = jwks.keys.find((k) => k.kid === kid) || (jwks.keys.length === 1 ? jwks.keys[0] : null);
   return jwk ? crypto.subtle.importKey('jwk', jwk, ALGS[alg].import, false, ['verify']) : null;
@@ -137,8 +147,14 @@ export async function handleAuth(req, env, url) {
   }
   const redirectUri = `${url.origin}/auth/callback`;
 
+  const unavailable = (e) => {
+    console.error('oidc provider', e);
+    return page(502, 'Sign-in is unavailable', "Couldn't reach the sign-in service. Try again in a minute.");
+  };
+
   if (url.pathname === '/auth/login' && req.method === 'GET') {
-    const doc = await provider(env);
+    let doc;
+    try { doc = await provider(env); } catch (e) { return unavailable(e); }
     const flow = { state: randomToken(), nonce: randomToken(), verifier: randomToken(48), next: safeNext(url.searchParams.get('next')), exp: Date.now() + FLOW_MINUTES * 60e3 };
     const challenge = b64uEncode(await crypto.subtle.digest('SHA-256', enc.encode(flow.verifier)));
     const to = new URL(doc.authorization_endpoint);
@@ -159,7 +175,7 @@ export async function handleAuth(req, env, url) {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${btoa(`${encodeURIComponent(env.OIDC_CLIENT_ID)}:${encodeURIComponent(env.OIDC_CLIENT_SECRET)}`)}` },
         body: new URLSearchParams({ grant_type: 'authorization_code', code: url.searchParams.get('code') || '', redirect_uri: redirectUri, code_verifier: flow.verifier }),
-      });
+      }).catch((e) => { throw unreachable(e); });
       const tokens = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(tokens.error_description || tokens.error || `token request failed (${r.status})`);
       const claims = await verifyIdToken(env, doc, tokens.id_token, flow.nonce);
@@ -167,12 +183,17 @@ export async function handleAuth(req, env, url) {
       if (!email || !allowedEmails(env).includes(email)) {
         return page(403, 'Not allowed', `${email || 'This Pocket ID account'} isn't on Budget's list of allowed emails (ALLOWED_EMAILS).`);
       }
+      // only an email Pocket ID has confirmed belongs to this account
+      if (claims.email_verified !== true) {
+        return page(403, 'Email not verified', `Pocket ID hasn't verified ${email} yet. Verify your email in Pocket ID, then sign in again.`);
+      }
       const session = await seal(env, { email, exp: Date.now() + SESSION_DAYS * 864e5 });
       const headers = new Headers({ Location: flow.next, 'Cache-Control': 'no-store' });
       headers.append('Set-Cookie', setCookie(url, 'budget_session', session, SESSION_DAYS * 86400));
       headers.append('Set-Cookie', setCookie(url, 'budget_oidc', '', 0));
       return new Response(null, { status: 302, headers });
     } catch (e) {
+      if (e.unavailable) return unavailable(e);
       console.error('oidc callback', e);
       return page(502, 'Sign-in failed', e.message);
     }

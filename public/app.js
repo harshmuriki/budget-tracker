@@ -374,7 +374,7 @@ function incomeCard(ov) {
       </div>
       <div class="bi-key small sec"><span><i style="background:#7c9cff"></i>Living ${fmt(lv)}</span><span><i style="background:#c9a24a"></i>Bills ${fmt(bl)}</span>
         <span class="${save >= 0 ? '' : 'neg'}"><i style="background:color-mix(in srgb, var(--pos) 55%, transparent)"></i>${save >= 0 ? `Left to save ${fmt(save)}` : `Budgets exceed income by ${fmt(-save)}`}</span></div>
-      <div class="meta inc-note">${ov.income >= expected ? 'All of it is in' : `${fmt(ov.income)} in so far${next && ov.isCurrent ? ` · paycheck around ${esc(shortDay(next.expectedDate))}` : ''}`}
+      <div class="meta inc-note">${ov.income >= expected ? 'All of it is in' : `${fmt(ov.income)} ${ov.isCurrent ? 'in so far' : 'came in'}${next && ov.isCurrent ? ` · paycheck around ${esc(shortDay(next.expectedDate))}` : ''}`}
         · ${ov.plannedIncome ? '<a href="/budgets">change</a>' : 'your usual income · <a href="/budgets">set yours</a>'}</div>`;
 
   // Living pace in one bar: Living spending fills it, a tick marks the pace for today
@@ -841,7 +841,7 @@ async function renderOverview() {
   const other = ov.groups.filter((g) => g.spent > 0 && !budgeted.some((b) => b.key === g.bucket));
   const today = todayStr();
   const in30 = new Date(Date.now() + 30 * 864e5).toLocaleDateString('en-CA');
-  const soon = rec.items.filter((r) => r.nextDate >= today && r.nextDate <= in30).sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1)).slice(0, 5);
+  const soon = rec.items.filter((r) => r.nextDate && r.nextDate >= today && r.nextDate <= in30).sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1)).slice(0, 5);
   const compare = ov.prevLivingToDate
     ? `Living: <b class="${diff > 0 ? 'neg' : 'pos'}">${fmt(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'}</b> than ${prevName}${ov.isCurrent ? ` by ${monthName(shiftMonth(ov.month, -1), { month: 'short' })} ${Math.min(ov.dayNum, daysInMonthOf(shiftMonth(ov.month, -1)))}` : ''}`
     : `Nothing recorded for ${prevName}`;
@@ -994,12 +994,13 @@ async function renderRecurring() {
   const rec = await api('/api/recurring');
   renderNav('recurring');
   const today = todayStr();
-  const upcoming = [...rec.items].sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1));
+  // charges with no known next date sort last, under Later
+  const upcoming = [...rec.items].sort((a, b) => (!a.nextDate ? 1 : !b.nextDate ? -1 : a.nextDate < b.nextDate ? -1 : 1));
   const in7 = new Date(Date.now() + 7 * 864e5).toLocaleDateString('en-CA');
   const groups = [
-    ['Next 7 days', upcoming.filter((r) => r.nextDate >= today && r.nextDate <= in7)],
-    ['Later', upcoming.filter((r) => r.nextDate > in7)],
-    ['Overdue or late', upcoming.filter((r) => r.nextDate < today)],
+    ['Next 7 days', upcoming.filter((r) => r.nextDate && r.nextDate >= today && r.nextDate <= in7)],
+    ['Later', upcoming.filter((r) => !r.nextDate || r.nextDate > in7)],
+    ['Overdue or late', upcoming.filter((r) => r.nextDate && r.nextDate < today)],
   ].filter(([, list]) => list.length);
 
   $app.innerHTML = `${pageHead('Recurring', { sub: 'Subscriptions and bills found in your history' })}
@@ -1010,10 +1011,10 @@ async function renderRecurring() {
     ${rec.items.length ? '<section class="card rcal tint-gold" id="rcal"></section>' : ''}
     ${groups.length ? groups.map(([label, list]) => `<div class="section-title">${label}</div>
       <section class="card"><div class="rows">${list.map((r) => `
-        <div class="rec-row"><a href="/activity?merchant=${encodeURIComponent(r.merchant)}"><span class="cal">${esc(monthName(r.nextDate.slice(0, 7), { month: 'short' }))}<b>${Number(r.nextDate.slice(8))}</b></span>
+        <div class="rec-row"><a href="/activity?merchant=${encodeURIComponent(r.merchant)}"><span class="cal">${r.nextDate ? `${esc(monthName(r.nextDate.slice(0, 7), { month: 'short' }))}<b>${Number(r.nextDate.slice(8))}</b>` : '<b>?</b>'}</span>
           ${tile(r, true)}
           <span class="grow ellipsis"><span class="title">${esc(nice(r.merchant))}</span>
-            <span class="tx-meta"><span class="ellipsis">${esc(r.cadence)}${r.variable ? ', amount varies' : ''} · last ${esc(shortDate(r.lastDate))}</span>${acctChip(r)}</span></span>
+            <span class="tx-meta"><span class="ellipsis">${esc(r.cadence)}${r.variable ? ', amount varies' : ''}${r.lastDate ? ` · last ${esc(shortDate(r.lastDate))}` : ''}</span>${acctChip(r)}</span></span>
           <span class="amount">${fmt(r.amount)}</span></a>
           <button class="icon-btn rec-hide" data-hide-rec="${esc(r.merchant)}" aria-label="${esc(nice(r.merchant))} is not recurring" title="Not recurring">${icon('x')}</button></div>`).join('')}</div></section>`).join('')
       : '<section class="card empty">No recurring charges found yet</section>'}
@@ -1040,8 +1041,10 @@ function chargeDates(r, month) {
   const [y, m] = month.split('-').map(Number);
   const start = `${month}-01`;
   const end = `${month}-${String(daysInMonthOf(month)).padStart(2, '0')}`;
-  const base = new Date(`${r.lastDate}T00:00:00Z`);
+  // projected from the last charge, else from the predicted next one; neither known: none shown
+  const base = new Date(`${r.lastDate || r.nextDate}T00:00:00Z`);
   const out = [];
+  if (Number.isNaN(base.getTime())) return out;
   for (let k = 0; k < 600; k++) {
     let d;
     const stepDays = { weekly: 7, 'every 2 weeks': 14, 'twice a month': 15 }[r.cadence];
@@ -2049,7 +2052,7 @@ async function renderCards() {
         : `<span class="meta" style="display:block">${a.type === 'credit' ? 'No perks yet: tap Look up perks' : 'Debit card · no rewards'}</span>`}
         ${a.lookup_error ? `<span class="meta neg" style="display:block">Last lookup failed: ${esc(a.lookup_error)}</span>` : ''}
       </span>
-      ${a.type === 'credit' && a.perks_from !== 'web' ? `<button class="btn quiet" id="m-${esc(a.account_id)}" data-match="${esc(a.account_id)}">${c ? 'Change' : 'Pick card'}</button>` : ''}
+      ${a.type === 'credit' ? `<button class="btn quiet" id="m-${esc(a.account_id)}" data-match="${esc(a.account_id)}">${c ? 'Change' : 'Pick card'}</button>` : ''}
     </div>`;
   }).join('');
 
@@ -2110,7 +2113,8 @@ async function renderCards() {
     } finally { btn.disabled = false; }
   };
 
-  // A card that didn't match its saved perks by name: pick which card it is
+  // Pick which card product an account is (when its name didn't match, or the lookup found the wrong one);
+  // a new pick drops the old perks and looks the card up again as that product
   const wireMatch = () => $app.querySelectorAll('[data-match]').forEach((b) => (b.onclick = () => {
     const a = cards.find((x) => x.account_id === b.dataset.match);
     openMenu(b, {
@@ -2118,7 +2122,14 @@ async function renderCards() {
       options: [{ value: '', label: 'Match by name' }, 'sep', ...catalog.map((c) => ({ value: c.id, label: c.name }))],
       selected: a.card_product || '',
       onPick: async (v) => {
-        try { await api(`/api/accounts/${encodeURIComponent(a.account_id)}`, { method: 'PATCH', body: { card_product: v || null } }); route(); } catch (e) { toast(e.message); }
+        if ((v || null) === (a.card_product || null)) return;
+        try { await api(`/api/accounts/${encodeURIComponent(a.account_id)}`, { method: 'PATCH', body: { card_product: v || null } }); } catch (e) { toast(e.message); return; }
+        b.disabled = true; b.textContent = 'Looking up…';
+        try {
+          const r = await api('/api/cards/refresh', { method: 'POST', body: { account_id: a.account_id } });
+          if (r.report.some((x) => !x.ok)) toast('This card couldn’t be looked up');
+        } catch (e) { if (e.message === 'Wrong password') return; toast(e.message); }
+        route();
       },
     });
   }));
@@ -2203,7 +2214,7 @@ async function renderInvestments() {
       Add one from Accounts with <b style="font-weight:500">Investments</b>.</section>`;
     return;
   }
-  const inst = [...new Set(inv.accounts.map((a) => a.institution))].join(', ');
+  const inst = [...new Set(inv.accounts.filter((a) => !a.hidden).map((a) => a.institution))].join(', ');
   const gainPct = inv.contributed ? inv.gain / inv.contributed : 0;
   const total = inv.positions.reduce((s, p) => s + p.value, 0) || 1;
   const colorOf = (i, p) => (p.cash ? 'var(--ink-3)' : POS_COLORS[i % POS_COLORS.length]);
@@ -2423,7 +2434,8 @@ function invRow(t) {
   const [label, tone, amt] = kinds[t.subtype] || kinds[t.type] || [t.subtype || t.type, '', fmt(Math.abs(t.amount))];
   const what = t.type === 'buy' || t.type === 'sell'
     ? `${Math.abs(t.quantity)} ${t.ticker || 'shares'}${t.price ? ` at ${fmt(t.price)}` : ''}`
-    : t.subtype === 'dividend' || t.subtype === 'interest' ? (t.ticker ? `from ${t.ticker}` : '') : 'into your account';
+    : t.subtype === 'dividend' || t.subtype === 'interest' ? (t.ticker ? `from ${t.ticker}` : '')
+      : t.amount > 0 ? 'out of your account' : 'into your account'; // Plaid: money into the account is negative
   return `<div><span class="inv-kind ${tone}">${esc(label)}</span>
     <span class="grow ellipsis">${esc(what)}<span class="meta" style="display:block">${esc(shortDay(t.date))}</span></span>
     <span class="amount ${tone === 'pos' ? 'in' : ''}">${amt}</span></div>`;

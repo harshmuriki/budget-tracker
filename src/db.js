@@ -16,6 +16,8 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS tx_account ON transactions(account_id)`,
   // For pairing (src/sync.js pairTransactions): one account's rows in a date window
   `CREATE INDEX IF NOT EXISTS tx_account_date ON transactions(account_id, date)`,
+  // A connection's row count (the first-sync progress in /api/items/:id/sync)
+  `CREATE INDEX IF NOT EXISTS tx_item ON transactions(item_id)`,
   `CREATE TABLE IF NOT EXISTS holdings (
     account_id TEXT, security_id TEXT, symbol TEXT, name TEXT, quantity REAL, value REAL,
     PRIMARY KEY (account_id, security_id))`,
@@ -24,6 +26,7 @@ const SCHEMA = [
     id TEXT PRIMARY KEY, item_id TEXT, account_id TEXT, security_id TEXT, date TEXT, name TEXT,
     type TEXT, subtype TEXT, amount REAL, quantity REAL, price REAL)`,
   `CREATE INDEX IF NOT EXISTS inv_date ON inv_transactions(date)`,
+  `CREATE INDEX IF NOT EXISTS inv_item ON inv_transactions(item_id)`, // has this connection any history yet
   // Daily closing prices for held tickers (for the value-over-time chart)
   `CREATE TABLE IF NOT EXISTS prices (ticker TEXT NOT NULL, date TEXT NOT NULL, close REAL, PRIMARY KEY (ticker, date))`,
   `CREATE TABLE IF NOT EXISTS securities (
@@ -72,12 +75,14 @@ const MIGRATIONS = [
   // On a payment that pays off one charge right away (Bilt rent: the rent charge and the bank payment for it,
   // same card, same day): that charge's id. The payment then counts as a Transfer and Activity shows the pair as one row.
   'ALTER TABLE transactions ADD COLUMN paid_for TEXT',
-  // On a refund: the id of the charge it gives back in full. Both keep their category (so they cancel in every
-  // total); Activity shows them as one struck-through charge marked refunded.
+  // On a refund: the id of the charge it gives back in full. Both keep their category, and spending totals
+  // leave both out (NOT_REFUNDED); Activity shows them as one struck-through charge marked refunded.
   'ALTER TABLE transactions ADD COLUMN refund_of TEXT',
   // On a bank account's money out that pays one of your cards: the id of the payment it shows up as on the card.
   // It's then a Transfer, even when the bank's description looks like spending ("BILT CARD HOUSING").
   'ALTER TABLE transactions ADD COLUMN funds TEXT',
+  // When a card's perks were last looked up, worked or not: a failed lookup waits a week before the daily job retries it
+  'ALTER TABLE card_perks ADD COLUMN tried_at TEXT',
   // Who already claimed a charge, looked up by index during pairing (here, after the columns exist)
   'CREATE INDEX IF NOT EXISTS tx_paid_for ON transactions(paid_for) WHERE paid_for IS NOT NULL',
   'CREATE INDEX IF NOT EXISTS tx_refund_of ON transactions(refund_of) WHERE refund_of IS NOT NULL',
@@ -89,6 +94,10 @@ export const hexColor = (v) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(
 
 // The date a transaction counts on for budgets and spending totals (table aliased t)
 export const COUNT_DATE = 'COALESCE(t.budget_date, t.date)';
+
+// Leaves out a refund of a whole charge and the charge it refunds (table aliased t): the pair cancels
+// out, so neither counts in any spending total, whichever months they fall in. Both halves use tx_refund_of.
+export const NOT_REFUNDED = 't.refund_of IS NULL AND NOT EXISTS (SELECT 1 FROM transactions x WHERE x.refund_of = t.id)';
 
 // Logo to show for a transaction row aliased t, honoring merchant_prefs (join aliased p)
 export const LOGO_SQL = `CASE WHEN p.hide_logo=1 THEN NULL ELSE t.logo END`;

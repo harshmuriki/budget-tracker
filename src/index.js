@@ -1,4 +1,4 @@
-import { ensureSchema, all, first, getSettings, DEFAULT_SETTINGS, nowIso, batchChunks, localDate, monthOf, budgetsFor, INCOME_KEY, LOGO_SQL, PREFS_JOIN, COUNT_DATE, hexColor } from './db.js';
+import { ensureSchema, all, first, getSettings, DEFAULT_SETTINGS, nowIso, batchChunks, localDate, monthOf, budgetsFor, INCOME_KEY, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED, hexColor } from './db.js';
 import { plaid } from './plaid.js';
 import { syncAll, syncItem, getItem, refreshExtras } from './sync.js';
 import { plaidWebhook, ensureWebhooks, webhookUrl } from './webhooks.js';
@@ -61,7 +61,7 @@ const routes = [];
 const route = (method, pattern, handler) => routes.push({ method, re: new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`), handler });
 
 // ---------- Overview / insights ----------
-route('GET', '/api/overview', (env, req, url) => overview(env, url.searchParams.get('month')));
+route('GET', '/api/overview', (env, req, url) => overview(env, monthOfParam(url.searchParams)));
 route('GET', '/api/months', (env) => monthlyTotals(env));
 route('GET', '/api/investments', (env) => investments(env));
 route('GET', '/api/investments/history', (env) => investmentHistory(env));
@@ -86,13 +86,21 @@ const TX_SORTS = {
   low: 'ABS(t.amount) ASC, t.date DESC, t.id',
 };
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
+const isMonth = (s) => /^\d{4}-(0[1-9]|1[0-2])$/.test(s || '');
+// The ?month= asked for (null if none); a malformed one is the caller's mistake (400)
+function monthOfParam(p) {
+  const m = p.get('month');
+  if (m && !isMonth(m)) throw Object.assign(new Error('month must be YYYY-MM'), { status: 400 });
+  return m || null;
+}
 
 // The WHERE clause shared by the transaction list and its summary
 function txFilters(p) {
   // A payment that paid off one charge at once, or a refund of a whole charge, shows as part of that charge
   const where = ['t.paid_for IS NULL', 't.refund_of IS NULL'];
   const args = [];
-  if (p.get('month')) { where.push(`${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ?`); args.push(`${p.get('month')}-01`, `${p.get('month')}-31`); }
+  const month = monthOfParam(p);
+  if (month) { where.push(`${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ?`); args.push(`${month}-01`, `${month}-31`); }
   if (isDate(p.get('from'))) { where.push(`${COUNT_DATE} >= ?`); args.push(p.get('from')); }
   if (isDate(p.get('to'))) { where.push(`${COUNT_DATE} <= ?`); args.push(p.get('to')); }
   if (p.get('category')) { where.push('t.category = ?'); args.push(p.get('category')); }
@@ -101,7 +109,11 @@ function txFilters(p) {
   if (cats.length) { where.push(`t.category IN (${cats.map(() => '?').join(',')})`); args.push(...cats); }
   if (p.get('account')) { where.push('t.account_id = ?'); args.push(p.get('account')); }
   if (p.get('merchant')) { where.push('LOWER(t.merchant) = LOWER(?)'); args.push(p.get('merchant')); }
-  if (p.get('q')) { where.push('(t.merchant LIKE ? OR t.name LIKE ?)'); args.push(`%${p.get('q')}%`, `%${p.get('q')}%`); }
+  if (p.get('q')) {
+    // % and _ in the search are plain characters, not wildcards
+    const q = `%${p.get('q').replace(/[\\%_]/g, '\\$&')}%`;
+    where.push("(t.merchant LIKE ? ESCAPE '\\' OR t.name LIKE ? ESCAPE '\\')"); args.push(q, q);
+  }
   return { where, args, hasCategory: Boolean(p.get('category') || cats.length) };
 }
 
@@ -129,7 +141,7 @@ route('GET', '/api/transactions/summary', async (env, req, url) => {
   const { where, args, hasCategory } = txFilters(p);
   // a refunded charge and its refund cancel out, so neither is in the totals
   const base = `FROM transactions t JOIN accounts a ON a.account_id=t.account_id WHERE ${where.join(' AND ')} AND a.hidden=0
-    AND NOT EXISTS (SELECT 1 FROM transactions x WHERE x.refund_of = t.id)`;
+    AND ${NOT_REFUNDED}`;
   const out = hasCategory ? 't.amount > 0' : `t.amount > 0 AND t.category NOT IN ('Income','Transfer')`;
   const inn = hasCategory ? 't.amount < 0' : `t.amount < 0 AND t.category = 'Income'`;
   const [days, cats, span] = await Promise.all([
@@ -137,11 +149,15 @@ route('GET', '/api/transactions/summary', async (env, req, url) => {
                    ROUND(SUM(CASE WHEN ${inn} THEN -t.amount ELSE 0 END), 2) AS inn, COUNT(*) AS n
                  ${base} GROUP BY ${COUNT_DATE} ORDER BY ${COUNT_DATE}`, ...args),
     all(env.DB, `SELECT t.category, ROUND(SUM(t.amount), 2) AS spent ${base} AND ${out} GROUP BY t.category ORDER BY spent DESC`, ...args),
-    first(env.DB, `SELECT MIN(t.date) AS first, MAX(t.date) AS last, COUNT(*) AS n ${base}`, ...args),
+    first(env.DB, `SELECT MIN(t.date) AS first, MAX(t.date) AS last, MIN(${COUNT_DATE}) AS countFirst, MAX(${COUNT_DATE}) AS countLast,
+                   COUNT(*) AS n ${base}`, ...args),
   ]);
+  // the bars go by the month each row counts in, so the range covers those dates (a charge moved
+  // to next month still gets its bar)
+  const today = localDate(env);
   return {
-    from: isDate(p.get('from')) ? p.get('from') : span?.first || null,
-    to: isDate(p.get('to')) ? p.get('to') : localDate(env),
+    from: isDate(p.get('from')) ? p.get('from') : span?.countFirst || null,
+    to: isDate(p.get('to')) ? p.get('to') : span?.countLast > today ? span.countLast : today,
     count: span?.n || 0,
     // the first and last transaction actually in view (the list shows years when these differ)
     first: span?.first || null,
@@ -157,7 +173,7 @@ route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
   // countIn: 'YYYY-MM', the month this one counts toward in budgets (it can be the month before or after)
   const { category, applyToMerchant, countIn } = await req.json();
   if (category !== undefined && !CATEGORIES.includes(category)) return json({ error: 'Unknown category' }, 400);
-  if (countIn !== undefined && !/^\d{4}-\d{2}$/.test(countIn)) return json({ error: 'countIn must be YYYY-MM' }, 400);
+  if (countIn !== undefined && !isMonth(countIn)) return json({ error: 'countIn must be YYYY-MM' }, 400);
   const tx = await first(env.DB, 'SELECT merchant, date FROM transactions WHERE id=?', params.id);
   if (!tx) return json({ error: 'Not found' }, 404);
   const stmts = [];
@@ -197,23 +213,22 @@ route('PUT', '/api/merchant-logo', async (env, req) => {
 });
 
 // ---------- Budgets ----------
-const monthOfParam = (url) => (/^\d{4}-\d{2}$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : null);
-
 route('GET', '/api/budgets', async (env, req, url) => ({
   categories: CATEGORIES.filter((c) => !NON_SPEND.includes(c)),
   // budgets and the groups inside them, so Activity can filter by "Living" or "Food"
   buckets: BUCKETS.map((b) => ({ key: b.key, color: b.color, cats: GROUPS.filter((g) => g.bucket === b.key).flatMap((g) => g.cats) })),
   groups: GROUPS.map((g) => ({ key: g.key, bucket: g.bucket, color: g.color, cats: g.cats })),
   // keys: 'bucket:Bills' and 'bucket:Living'; category limits are derived from these
-  budgets: (await budgetsFor(env.DB, monthOfParam(url) || monthOf(localDate(env)))).limits,
-  averages: await categoryAverages(env, monthOfParam(url)),
+  budgets: (await budgetsFor(env.DB, monthOfParam(url.searchParams) || monthOf(localDate(env)))).limits,
+  averages: await categoryAverages(env, monthOfParam(url.searchParams)),
 }));
 
 // Save budgets. With { month }, they apply to that month and every later one until a later month has
 // its own; without it, they replace the starting budgets.
 route('PUT', '/api/budgets', async (env, req) => {
   const body = await req.json();
-  const month = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : null;
+  if (body.month && !isMonth(body.month)) return json({ error: 'month must be YYYY-MM' }, 400);
+  const month = body.month || null;
   const stmts = [];
   for (const [category, limit] of Object.entries(body)) {
     if (!BUDGET_KEYS.includes(category) && category !== INCOME_KEY) continue;
@@ -257,6 +272,9 @@ route('PATCH', '/api/accounts/:id', async (env, req, url, params) => {
   // card_product: which saved card this is (src/cards.js), null to match by name again
   if ('card_product' in body) {
     const id = CARD_CATALOG.some((c) => c.id === body.card_product) ? body.card_product : null;
+    // A different product: the saved web lookup describes the old one, so drop it (the page looks the card up again)
+    stmts.push(env.DB.prepare(`DELETE FROM card_perks WHERE account_id=?
+      AND EXISTS (SELECT 1 FROM accounts WHERE account_id=? AND card_product IS NOT ?)`).bind(params.id, params.id, id));
     stmts.push(env.DB.prepare('UPDATE accounts SET card_product=? WHERE account_id=?').bind(id, params.id));
   }
   if (stmts.length) await env.DB.batch(stmts);
