@@ -79,11 +79,11 @@ route('PUT', '/api/recurring/hidden', async (env, req) => {
 
 // ---------- Transactions ----------
 const TX_SORTS = {
-  recent: 't.date DESC, t.created_at DESC',
-  oldest: 't.date ASC, t.created_at ASC',
+  recent: 't.date DESC, t.created_at DESC, t.id',
+  oldest: 't.date ASC, t.created_at ASC, t.id',
   // by size whichever way the money went: a $3,000 paycheck ranks with a $3,000 charge
-  high: 'ABS(t.amount) DESC, t.date DESC',
-  low: 'ABS(t.amount) ASC, t.date DESC',
+  high: 'ABS(t.amount) DESC, t.date DESC, t.id',
+  low: 'ABS(t.amount) ASC, t.date DESC, t.id',
 };
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
 
@@ -108,7 +108,7 @@ function txFilters(p) {
 route('GET', '/api/transactions', async (env, req, url) => {
   const p = url.searchParams;
   const { where, args } = txFilters(p);
-  const limit = Math.min(Number(p.get('limit')) || 100, 500);
+  const limit = Math.min(Math.max(1, Number(p.get('limit')) || 100), 500);
   const offset = Number(p.get('offset')) || 0;
   const rows = await all(env.DB,
     `SELECT t.id, t.date, t.budget_date, t.name, t.merchant, t.amount, t.category, t.pending, ${LOGO_SQL} AS logo, p.tile_color AS tile_color, p.icon_url AS icon, t.user_category,
