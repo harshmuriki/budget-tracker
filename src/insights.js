@@ -1,9 +1,10 @@
-import { all, first, localDate, monthOf, addMonths, daysInMonth, budgetsFor, LOGO_SQL, PREFS_JOIN, COUNT_DATE } from './db.js';
+import { all, first, localDate, monthOf, addMonths, daysInMonth, budgetsFor, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED } from './db.js';
 import { NON_SPEND, GROUPS, BUCKETS, allocate } from './categories.js';
 
 // Spending = card/bank transactions on visible accounts, excluding income and transfers.
 // Spending is dated by COUNT_DATE, so a payment you moved to another month counts there.
-const SPEND_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN (${NON_SPEND.map(() => '?').join(',')})`;
+// A fully refunded charge and its refund count nowhere, as on Activity.
+const SPEND_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN (${NON_SPEND.map(() => '?').join(',')}) AND ${NOT_REFUNDED}`;
 
 export async function spendByCategory(db, fromDate, toDate) {
   return all(db,

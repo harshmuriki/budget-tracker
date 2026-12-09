@@ -72,8 +72,8 @@ const MIGRATIONS = [
   // On a payment that pays off one charge right away (Bilt rent: the rent charge and the bank payment for it,
   // same card, same day): that charge's id. The payment then counts as a Transfer and Activity shows the pair as one row.
   'ALTER TABLE transactions ADD COLUMN paid_for TEXT',
-  // On a refund: the id of the charge it gives back in full. Both keep their category (so they cancel in every
-  // total); Activity shows them as one struck-through charge marked refunded.
+  // On a refund: the id of the charge it gives back in full. Both keep their category, and spending totals
+  // leave both out (NOT_REFUNDED); Activity shows them as one struck-through charge marked refunded.
   'ALTER TABLE transactions ADD COLUMN refund_of TEXT',
   // On a bank account's money out that pays one of your cards: the id of the payment it shows up as on the card.
   // It's then a Transfer, even when the bank's description looks like spending ("BILT CARD HOUSING").
@@ -89,6 +89,10 @@ export const hexColor = (v) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(
 
 // The date a transaction counts on for budgets and spending totals (table aliased t)
 export const COUNT_DATE = 'COALESCE(t.budget_date, t.date)';
+
+// Leaves out a refund of a whole charge and the charge it refunds (table aliased t): the pair cancels
+// out, so neither counts in any spending total, whichever months they fall in. Both halves use tx_refund_of.
+export const NOT_REFUNDED = 't.refund_of IS NULL AND NOT EXISTS (SELECT 1 FROM transactions x WHERE x.refund_of = t.id)';
 
 // Logo to show for a transaction row aliased t, honoring merchant_prefs (join aliased p)
 export const LOGO_SQL = `CASE WHEN p.hide_logo=1 THEN NULL ELSE t.logo END`;
