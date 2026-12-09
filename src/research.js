@@ -58,13 +58,16 @@ export async function researchCard(env, account) {
   if (!env.OPENAI_API_KEY) throw new Error('Add OPENAI_API_KEY to look up card perks');
   const model = /^gpt-6/.test(env.OPENAI_MODEL || '') ? env.OPENAI_MODEL : DEFAULT_MODEL;
   const known = matchCard(account); // a hint, so the search starts from the right product
+  // A product you picked on the Which card? page is a fact, not a guess from the name
+  const hint = !known ? '' : account.card_product ? `\nThe owner says this card is the ${known.name} from ${known.issuer}. Look up that product.`
+    : `\nProbably: ${known.name} from ${known.issuer}`;
   const res = await fetch('https://api.openai.com/v1/responses', {
     method: 'POST',
     headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       model,
       instructions: INSTRUCTIONS,
-      input: `Card: ${account.official_name || account.name}\nBank as reported by the account link: ${account.institution || 'unknown'}\nAccount type: ${account.type}${account.subtype ? ` (${account.subtype})` : ''}${known ? `\nProbably: ${known.name} from ${known.issuer}` : ''}`,
+      input: `Card: ${account.official_name || account.name}\nBank as reported by the account link: ${account.institution || 'unknown'}\nAccount type: ${account.type}${account.subtype ? ` (${account.subtype})` : ''}${hint}`,
       tools: [{ type: 'web_search' }],
       reasoning: { effort: 'low' }, // every GPT-6 model takes it; low keeps lookups quick and cheap
       text: { format: { type: 'json_schema', name: 'card_perks', strict: true, schema: SCHEMA } },
