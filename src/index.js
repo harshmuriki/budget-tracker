@@ -272,6 +272,9 @@ route('PATCH', '/api/accounts/:id', async (env, req, url, params) => {
   // card_product: which saved card this is (src/cards.js), null to match by name again
   if ('card_product' in body) {
     const id = CARD_CATALOG.some((c) => c.id === body.card_product) ? body.card_product : null;
+    // A different product: the saved web lookup describes the old one, so drop it (the page looks the card up again)
+    stmts.push(env.DB.prepare(`DELETE FROM card_perks WHERE account_id=?
+      AND EXISTS (SELECT 1 FROM accounts WHERE account_id=? AND card_product IS NOT ?)`).bind(params.id, params.id, id));
     stmts.push(env.DB.prepare('UPDATE accounts SET card_product=? WHERE account_id=?').bind(id, params.id));
   }
   if (stmts.length) await env.DB.batch(stmts);

@@ -8,6 +8,7 @@ import { matchCard } from './cards.js';
 // GPT-6 models only: Luna is the cheapest and supports web search. OPENAI_MODEL can name another GPT-6 model.
 const DEFAULT_MODEL = 'gpt-6-luna';
 export const STALE_DAYS = 30; // the daily job re-checks a card once its perks are this old
+export const RETRY_DAYS = 7; // and waits this long after a failed lookup before trying again (each try is a paid search)
 
 const SPEND_CATEGORIES = CATEGORIES.filter((c) => !NON_SPEND.includes(c));
 const num = { type: ['number', 'null'] };
@@ -57,13 +58,16 @@ export async function researchCard(env, account) {
   if (!env.OPENAI_API_KEY) throw new Error('Add OPENAI_API_KEY to look up card perks');
   const model = /^gpt-6/.test(env.OPENAI_MODEL || '') ? env.OPENAI_MODEL : DEFAULT_MODEL;
   const known = matchCard(account); // a hint, so the search starts from the right product
+  // A product you picked on the Which card? page is a fact, not a guess from the name
+  const hint = !known ? '' : account.card_product ? `\nThe owner says this card is the ${known.name} from ${known.issuer}. Look up that product.`
+    : `\nProbably: ${known.name} from ${known.issuer}`;
   const res = await fetch('https://api.openai.com/v1/responses', {
     method: 'POST',
     headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       model,
       instructions: INSTRUCTIONS,
-      input: `Card: ${account.official_name || account.name}\nBank as reported by the account link: ${account.institution || 'unknown'}\nAccount type: ${account.type}${account.subtype ? ` (${account.subtype})` : ''}${known ? `\nProbably: ${known.name} from ${known.issuer}` : ''}`,
+      input: `Card: ${account.official_name || account.name}\nBank as reported by the account link: ${account.institution || 'unknown'}\nAccount type: ${account.type}${account.subtype ? ` (${account.subtype})` : ''}${hint}`,
       tools: [{ type: 'web_search' }],
       reasoning: { effort: 'low' }, // every GPT-6 model takes it; low keeps lookups quick and cheap
       text: { format: { type: 'json_schema', name: 'card_perks', strict: true, schema: SCHEMA } },
@@ -101,28 +105,32 @@ export async function researchCard(env, account) {
 /** Look up the given accounts (all your cards when none are given) and save what's found. */
 export async function refreshPerks(env, { accountIds = null, onlyStale = false } = {}) {
   const accounts = await all(env.DB, `SELECT a.account_id, a.name, a.official_name, a.type, a.subtype, a.card_product,
-      i.institution, p.fetched_at
+      i.institution, p.fetched_at, p.error, p.tried_at
     FROM accounts a LEFT JOIN items i ON i.item_id=a.item_id LEFT JOIN card_perks p ON p.account_id=a.account_id
     WHERE a.hidden=0 AND a.type='credit'`);
   const cutoff = new Date(Date.now() - STALE_DAYS * 864e5).toISOString();
-  const todo = accounts.filter((a) => (!accountIds || accountIds.includes(a.account_id)) && (!onlyStale || !a.fetched_at || a.fetched_at < cutoff));
+  const retryCutoff = new Date(Date.now() - RETRY_DAYS * 864e5).toISOString();
+  // Stale: never looked up or older than STALE_DAYS, unless the last try failed within RETRY_DAYS
+  const stale = (a) => (!a.fetched_at || a.fetched_at < cutoff) && !(a.error && a.tried_at && a.tried_at > retryCutoff);
+  const todo = accounts.filter((a) => (!accountIds || accountIds.includes(a.account_id)) && (!onlyStale || stale(a)));
 
   const results = await Promise.allSettled(todo.map((a) => researchCard(env, a)));
   const stmts = [];
   const report = [];
+  const now = nowIso();
   results.forEach((r, i) => {
     const a = todo[i];
     if (r.status === 'fulfilled' && r.value.found) {
-      stmts.push(env.DB.prepare(`INSERT INTO card_perks (account_id, data, fetched_at, error) VALUES (?, ?, ?, NULL)
-        ON CONFLICT(account_id) DO UPDATE SET data=excluded.data, fetched_at=excluded.fetched_at, error=NULL`)
-        .bind(a.account_id, JSON.stringify(r.value), nowIso()));
+      stmts.push(env.DB.prepare(`INSERT INTO card_perks (account_id, data, fetched_at, error, tried_at) VALUES (?, ?, ?, NULL, ?)
+        ON CONFLICT(account_id) DO UPDATE SET data=excluded.data, fetched_at=excluded.fetched_at, error=NULL, tried_at=excluded.tried_at`)
+        .bind(a.account_id, JSON.stringify(r.value), now, now));
       report.push({ account_id: a.account_id, ok: true });
     } else {
       // Keep the last good lookup; just note what went wrong
       const error = r.status === 'rejected' ? r.reason.message : 'Could not identify this card';
       console.error('card research', a.account_id, error);
-      stmts.push(env.DB.prepare(`INSERT INTO card_perks (account_id, data, fetched_at, error) VALUES (?, NULL, NULL, ?)
-        ON CONFLICT(account_id) DO UPDATE SET error=excluded.error`).bind(a.account_id, error));
+      stmts.push(env.DB.prepare(`INSERT INTO card_perks (account_id, data, fetched_at, error, tried_at) VALUES (?, NULL, NULL, ?, ?)
+        ON CONFLICT(account_id) DO UPDATE SET error=excluded.error, tried_at=excluded.tried_at`).bind(a.account_id, error, now));
       report.push({ account_id: a.account_id, ok: false, error });
     }
   });

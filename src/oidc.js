@@ -1,6 +1,6 @@
 // ---- Sign in with Pocket ID (OpenID Connect) ----
 // The Worker is its own OIDC client: /auth/login sends you to Pocket ID (authorization code + PKCE),
-// /auth/callback checks the ID token it returns and, if your email is on ALLOWED_EMAILS, sets a signed
+// /auth/callback checks the ID token it returns and, if your email is verified and on ALLOWED_EMAILS, sets a signed
 // session cookie that every /api request then accepts. Nothing is stored server-side: rotating
 // SESSION_SECRET signs everyone out.
 //
@@ -182,6 +182,10 @@ export async function handleAuth(req, env, url) {
       const email = String(claims.email || '').toLowerCase();
       if (!email || !allowedEmails(env).includes(email)) {
         return page(403, 'Not allowed', `${email || 'This Pocket ID account'} isn't on Budget's list of allowed emails (ALLOWED_EMAILS).`);
+      }
+      // only an email Pocket ID has confirmed belongs to this account
+      if (claims.email_verified !== true) {
+        return page(403, 'Email not verified', `Pocket ID hasn't verified ${email} yet. Verify your email in Pocket ID, then sign in again.`);
       }
       const session = await seal(env, { email, exp: Date.now() + SESSION_DAYS * 864e5 });
       const headers = new Headers({ Location: flow.next, 'Cache-Control': 'no-store' });

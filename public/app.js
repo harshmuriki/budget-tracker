@@ -2052,7 +2052,7 @@ async function renderCards() {
         : `<span class="meta" style="display:block">${a.type === 'credit' ? 'No perks yet: tap Look up perks' : 'Debit card · no rewards'}</span>`}
         ${a.lookup_error ? `<span class="meta neg" style="display:block">Last lookup failed: ${esc(a.lookup_error)}</span>` : ''}
       </span>
-      ${a.type === 'credit' && a.perks_from !== 'web' ? `<button class="btn quiet" id="m-${esc(a.account_id)}" data-match="${esc(a.account_id)}">${c ? 'Change' : 'Pick card'}</button>` : ''}
+      ${a.type === 'credit' ? `<button class="btn quiet" id="m-${esc(a.account_id)}" data-match="${esc(a.account_id)}">${c ? 'Change' : 'Pick card'}</button>` : ''}
     </div>`;
   }).join('');
 
@@ -2113,7 +2113,8 @@ async function renderCards() {
     } finally { btn.disabled = false; }
   };
 
-  // A card that didn't match its saved perks by name: pick which card it is
+  // Pick which card product an account is (when its name didn't match, or the lookup found the wrong one);
+  // a new pick drops the old perks and looks the card up again as that product
   const wireMatch = () => $app.querySelectorAll('[data-match]').forEach((b) => (b.onclick = () => {
     const a = cards.find((x) => x.account_id === b.dataset.match);
     openMenu(b, {
@@ -2121,7 +2122,14 @@ async function renderCards() {
       options: [{ value: '', label: 'Match by name' }, 'sep', ...catalog.map((c) => ({ value: c.id, label: c.name }))],
       selected: a.card_product || '',
       onPick: async (v) => {
-        try { await api(`/api/accounts/${encodeURIComponent(a.account_id)}`, { method: 'PATCH', body: { card_product: v || null } }); route(); } catch (e) { toast(e.message); }
+        if ((v || null) === (a.card_product || null)) return;
+        try { await api(`/api/accounts/${encodeURIComponent(a.account_id)}`, { method: 'PATCH', body: { card_product: v || null } }); } catch (e) { toast(e.message); return; }
+        b.disabled = true; b.textContent = 'Looking up…';
+        try {
+          const r = await api('/api/cards/refresh', { method: 'POST', body: { account_id: a.account_id } });
+          if (r.report.some((x) => !x.ok)) toast('This card couldn’t be looked up');
+        } catch (e) { if (e.message === 'Wrong password') return; toast(e.message); }
+        route();
       },
     });
   }));

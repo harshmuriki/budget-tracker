@@ -81,6 +81,8 @@ const MIGRATIONS = [
   // On a bank account's money out that pays one of your cards: the id of the payment it shows up as on the card.
   // It's then a Transfer, even when the bank's description looks like spending ("BILT CARD HOUSING").
   'ALTER TABLE transactions ADD COLUMN funds TEXT',
+  // When a card's perks were last looked up, worked or not: a failed lookup waits a week before the daily job retries it
+  'ALTER TABLE card_perks ADD COLUMN tried_at TEXT',
   // Who already claimed a charge, looked up by index during pairing (here, after the columns exist)
   'CREATE INDEX IF NOT EXISTS tx_paid_for ON transactions(paid_for) WHERE paid_for IS NOT NULL',
   'CREATE INDEX IF NOT EXISTS tx_refund_of ON transactions(refund_of) WHERE refund_of IS NOT NULL',
