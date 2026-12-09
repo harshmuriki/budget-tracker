@@ -2426,7 +2426,8 @@ function invRow(t) {
   const [label, tone, amt] = kinds[t.subtype] || kinds[t.type] || [t.subtype || t.type, '', fmt(Math.abs(t.amount))];
   const what = t.type === 'buy' || t.type === 'sell'
     ? `${Math.abs(t.quantity)} ${t.ticker || 'shares'}${t.price ? ` at ${fmt(t.price)}` : ''}`
-    : t.subtype === 'dividend' || t.subtype === 'interest' ? (t.ticker ? `from ${t.ticker}` : '') : 'into your account';
+    : t.subtype === 'dividend' || t.subtype === 'interest' ? (t.ticker ? `from ${t.ticker}` : '')
+      : t.amount > 0 ? 'out of your account' : 'into your account'; // Plaid: money into the account is negative
   return `<div><span class="inv-kind ${tone}">${esc(label)}</span>
     <span class="grow ellipsis">${esc(what)}<span class="meta" style="display:block">${esc(shortDay(t.date))}</span></span>
     <span class="amount ${tone === 'pos' ? 'in' : ''}">${amt}</span></div>`;
