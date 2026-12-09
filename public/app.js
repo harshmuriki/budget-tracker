@@ -843,7 +843,7 @@ async function renderOverview() {
   const in30 = new Date(Date.now() + 30 * 864e5).toLocaleDateString('en-CA');
   const soon = rec.items.filter((r) => r.nextDate >= today && r.nextDate <= in30).sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1)).slice(0, 5);
   const compare = ov.prevLivingToDate
-    ? `Living: <b class="${diff > 0 ? 'neg' : 'pos'}">${fmt(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'}</b> than ${prevName}${ov.isCurrent ? ` by ${shortDate(ov.today).replace(/^\w+/, monthName(shiftMonth(ov.month, -1), { month: 'short' }))}` : ''}`
+    ? `Living: <b class="${diff > 0 ? 'neg' : 'pos'}">${fmt(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'}</b> than ${prevName}${ov.isCurrent ? ` by ${monthName(shiftMonth(ov.month, -1), { month: 'short' })} ${Math.min(ov.dayNum, daysInMonthOf(shiftMonth(ov.month, -1)))}` : ''}`
     : `Nothing recorded for ${prevName}`;
 
   $app.innerHTML = `
