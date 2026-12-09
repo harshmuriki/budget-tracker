@@ -13,8 +13,8 @@ self.addEventListener('fetch', (e) => {
   // network first, fall back to cache when offline
   // network first (revalidating, so a new version shows up right away), cache when offline
   e.respondWith(fetch(e.request, { cache: 'no-cache' }).then((res) => {
-    const copy = res.clone();
-    caches.open(CACHE).then((c) => c.put(e.request, copy));
+    // only good responses replace the cached shell; an error page would be what opens offline
+    if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
     return res;
   }).catch(() => caches.match(e.request).then((r) => r || caches.match('/'))));
 });
