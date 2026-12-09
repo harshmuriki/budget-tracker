@@ -374,7 +374,7 @@ function incomeCard(ov) {
       </div>
       <div class="bi-key small sec"><span><i style="background:#7c9cff"></i>Living ${fmt(lv)}</span><span><i style="background:#c9a24a"></i>Bills ${fmt(bl)}</span>
         <span class="${save >= 0 ? '' : 'neg'}"><i style="background:color-mix(in srgb, var(--pos) 55%, transparent)"></i>${save >= 0 ? `Left to save ${fmt(save)}` : `Budgets exceed income by ${fmt(-save)}`}</span></div>
-      <div class="meta inc-note">${ov.income >= expected ? 'All of it is in' : `${fmt(ov.income)} in so far${next && ov.isCurrent ? ` · paycheck around ${esc(shortDay(next.expectedDate))}` : ''}`}
+      <div class="meta inc-note">${ov.income >= expected ? 'All of it is in' : `${fmt(ov.income)} ${ov.isCurrent ? 'in so far' : 'came in'}${next && ov.isCurrent ? ` · paycheck around ${esc(shortDay(next.expectedDate))}` : ''}`}
         · ${ov.plannedIncome ? '<a href="/budgets">change</a>' : 'your usual income · <a href="/budgets">set yours</a>'}</div>`;
 
   // Living pace in one bar: Living spending fills it, a tick marks the pace for today
