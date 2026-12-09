@@ -37,3 +37,29 @@ TIMEZONE = "America/New_York"
 [triggers]
 # Every 2 hours: sync + alerts.  13:00 UTC (8-9am Eastern): daily digest / Monday weekly summary.
 crons = ["0 */2 * * *", "0 13 * * *"]
+
+# Staging: a second Worker (margin-staging, on workers.dev) with its own database holding a copy of
+# production made by scripts/refresh-staging.sh (Plaid tokens removed). No crons, no Plaid or email
+# secrets, so it can't reach your banks or send mail. Sign-in is APP_PASSWORD only (no OIDC secrets).
+#   Deploy:  wrangler deploy --config wrangler.toml --env staging
+# Note: the free plan's D1 read limit is per account, so staging and production share it.
+[env.staging]
+workers_dev = true
+
+[env.staging.assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/auth/*"]
+
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "budget-staging"
+database_id = "757720db-4ecd-4a4d-8ad3-c1edd64ee179"
+
+[env.staging.vars]
+PLAID_ENV = "production"
+TIMEZONE = "America/New_York"
+
+[env.staging.triggers]
+crons = []
