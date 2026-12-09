@@ -31,6 +31,13 @@ uv run plaid-test/server.py
 
 **Deploying:** production is the Cloudflare Worker named `margin` (the app was renamed to Budget; the Worker kept its name so its secrets, domain and crons stay put) on a custom domain. Deploy only from a clean checkout of `main`, passing the domain each time so it stays attached: `uv tool run --from nodejs-wheel npx wrangler deploy --config wrangler.toml --domain <prod domain>` (the domain is a personal setting, so it is not in `wrangler.toml`). Always pass `--config wrangler.toml` and check the output says `Uploaded margin`: a stray `wrangler.json(c)` in a parent folder once made wrangler deploy a different Worker and move the domain onto it. The production D1 database is the one whose id is in `wrangler.toml`.
 
+**Staging (test every change here before production):** `[env.staging]` in `wrangler.toml` is a second Worker, `margin-staging`, at `https://margin-staging.<your-subdomain>.workers.dev` (the deploy output prints it), bound to its own D1 database `budget-staging`. It has no crons and no Plaid, Resend or OIDC secrets, so it can't reach the banks, send mail, or use Pocket ID. It signs in with `APP_PASSWORD` only, sent as `Authorization: Bearer …`; the value is `STAGING_APP_PASSWORD` in Sigillo (dev env). Use it via `sigillo run -p <project> --env dev --command '…$STAGING_APP_PASSWORD…'` and never print it. Workflow:
+1. On a branch, deploy with `wrangler deploy --config wrangler.toml --env staging` (check `Uploaded margin-staging`, never `margin`).
+2. Test against staging: API with `curl`, pages in a headless browser. Schema migrations and one-time backfills in `ensureSchema` run there first, against the copy.
+3. Only when the user says so, merge and deploy production as above.
+
+`bash scripts/refresh-staging.sh` re-copies production into staging, replacing everything there and scrubbing the Plaid access tokens. Run it when staging's data is stale or a test has dirtied it. The free plan's 5M rows/day D1 read limit is **per account**, so staging and production share it; going over takes production down until 00:00 UTC. Keep test loops small.
+
 Verify changes by running the app and hitting the API / UI; there are no automated tests.
 
 ## Architecture
