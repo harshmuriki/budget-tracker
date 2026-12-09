@@ -2206,7 +2206,7 @@ async function renderInvestments() {
       Add one from Accounts with <b style="font-weight:500">Investments</b>.</section>`;
     return;
   }
-  const inst = [...new Set(inv.accounts.map((a) => a.institution))].join(', ');
+  const inst = [...new Set(inv.accounts.filter((a) => !a.hidden).map((a) => a.institution))].join(', ');
   const gainPct = inv.contributed ? inv.gain / inv.contributed : 0;
   const total = inv.positions.reduce((s, p) => s + p.value, 0) || 1;
   const colorOf = (i, p) => (p.cash ? 'var(--ink-3)' : POS_COLORS[i % POS_COLORS.length]);
