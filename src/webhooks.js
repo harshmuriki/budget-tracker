@@ -2,7 +2,7 @@
 // New transactions sync right away (instead of waiting for the 2-hour cron, which stays as a backup), and a
 // bank that needs you to log in again is flagged at once. Every call is verified: Plaid signs a JWT
 // (Plaid-Verification header, ES256) whose request_body_sha256 claim must match the body we received.
-import { plaid, RECONNECT_CODES } from './plaid.js';
+import { plaid, RECONNECT_CODES, EXPIRING } from './plaid.js';
 import { syncItem, getItem, refreshExtras } from './sync.js';
 import { checkAlerts } from './email.js';
 import { all } from './db.js';
@@ -43,7 +43,7 @@ async function handle(env, item, msg) {
       .bind(String(msg.error.error_message || msg.error.error_code).slice(0, 300), item.item_id).run();
   } else if (code === 'ITEM:PENDING_EXPIRATION' || code === 'ITEM:PENDING_DISCONNECT') {
     await db.prepare("UPDATE items SET status='reconnect', last_error=? WHERE item_id=?")
-      .bind('The bank will stop sharing data soon: reconnect to keep it syncing', item.item_id).run();
+      .bind(EXPIRING, item.item_id).run();
   } else if (code === 'ITEM:LOGIN_REPAIRED') {
     await db.prepare("UPDATE items SET status='ok', last_error=NULL WHERE item_id=?").bind(item.item_id).run();
   } else if (['HOLDINGS:DEFAULT_UPDATE', 'INVESTMENTS_TRANSACTIONS:DEFAULT_UPDATE'].includes(code) && item.kind === 'investments') {

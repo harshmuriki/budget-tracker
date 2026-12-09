@@ -136,8 +136,10 @@ export async function ensureSchema(db) {
   if (incomeSeeded.meta.changes) {
     await db.prepare('INSERT OR IGNORE INTO budgets (category, monthly_limit) VALUES (?, ?)').bind(INCOME_KEY, DEFAULT_INCOME).run();
   }
-  // Wires synced before names were cleaned still carry the raw bank text as their name
-  const wires = await all(db, "SELECT id, name FROM transactions WHERE merchant LIKE 'WIRE TYPE:%'");
+  // Once: wires synced before names were cleaned still carry the raw bank text as their name
+  // (a flag, as this reads every transaction and ran on every Worker start; new wires are named at sync)
+  const wireNames = await db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('wireNames', '1')").run();
+  const wires = wireNames.meta.changes ? await all(db, "SELECT id, name FROM transactions WHERE merchant LIKE 'WIRE TYPE:%'") : [];
   if (wires.length) await batchChunks(db, wires.map((w) => db.prepare('UPDATE transactions SET merchant=? WHERE id=?').bind(cleanName(w.name), w.id)));
   // Once: transfers that are really spending (Zelle, Venmo, cash) moved out of Transfer.
   // Categories you picked yourself stay as they are.

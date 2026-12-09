@@ -79,11 +79,11 @@ route('PUT', '/api/recurring/hidden', async (env, req) => {
 
 // ---------- Transactions ----------
 const TX_SORTS = {
-  recent: 't.date DESC, t.created_at DESC',
-  oldest: 't.date ASC, t.created_at ASC',
+  recent: 't.date DESC, t.created_at DESC, t.id',
+  oldest: 't.date ASC, t.created_at ASC, t.id',
   // by size whichever way the money went: a $3,000 paycheck ranks with a $3,000 charge
-  high: 'ABS(t.amount) DESC, t.date DESC',
-  low: 'ABS(t.amount) ASC, t.date DESC',
+  high: 'ABS(t.amount) DESC, t.date DESC, t.id',
+  low: 'ABS(t.amount) ASC, t.date DESC, t.id',
 };
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
 
@@ -108,7 +108,7 @@ function txFilters(p) {
 route('GET', '/api/transactions', async (env, req, url) => {
   const p = url.searchParams;
   const { where, args } = txFilters(p);
-  const limit = Math.min(Number(p.get('limit')) || 100, 500);
+  const limit = Math.min(Math.max(1, Number(p.get('limit')) || 100), 500);
   const offset = Number(p.get('offset')) || 0;
   const rows = await all(env.DB,
     `SELECT t.id, t.date, t.budget_date, t.name, t.merchant, t.amount, t.category, t.pending, ${LOGO_SQL} AS logo, p.tile_color AS tile_color, p.icon_url AS icon, t.user_category,
@@ -167,6 +167,8 @@ route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
   if (!category) { if (stmts.length) await env.DB.batch(stmts); return { ok: true, updated }; }
   stmts.push(env.DB.prepare('UPDATE transactions SET category=?, user_category=1 WHERE id=?').bind(category, params.id));
   if (applyToMerchant && tx.merchant) {
+    // one rule per merchant whatever its case, so an older "STARBUCKS" rule can't outrank this one
+    stmts.push(env.DB.prepare('DELETE FROM rules WHERE LOWER(pattern)=LOWER(?) AND pattern<>?').bind(tx.merchant, tx.merchant));
     stmts.push(env.DB.prepare('INSERT INTO rules (pattern, category) VALUES (?, ?) ON CONFLICT(pattern) DO UPDATE SET category=excluded.category').bind(tx.merchant, category));
     stmts.push(env.DB.prepare('UPDATE transactions SET category=?, user_category=1 WHERE LOWER(merchant)=LOWER(?)').bind(category, tx.merchant));
     updated = (await first(env.DB, 'SELECT COUNT(*) AS n FROM transactions WHERE LOWER(merchant)=LOWER(?)', tx.merchant)).n;
@@ -361,6 +363,7 @@ route('POST', '/api/items/:id/fixed', async (env, req, url, params) => {
 // Bring in connections you already made (e.g. from the link test) without using new Plaid slots.
 route('POST', '/api/admin/import-items', async (env, req) => {
   const { items } = await req.json();
+  if (!Array.isArray(items)) return json({ error: 'items must be a list' }, 400);
   for (const it of items) await addItem(env, it);
   return { ok: true, imported: items.length };
 });
@@ -423,6 +426,13 @@ export default {
       return oidcEnabled(env) ? json({ error: 'Sign in', login: 'oidc' }, 401) : json({ error: 'Wrong password', login: 'password' }, 401);
     }
 
+    // a body that isn't a JSON object is the caller's mistake (400), not a server error
+    const readJson = req.json.bind(req);
+    req.json = () => readJson().catch(() => null).then((b) => {
+      if (b && typeof b === 'object') return b;
+      throw Object.assign(new Error('Request body must be a JSON object'), { status: 400 });
+    });
+
     for (const r of routes) {
       const m = req.method === r.method && url.pathname.match(r.re);
       if (!m) continue;
@@ -431,7 +441,7 @@ export default {
         return out instanceof Response ? out : json(out);
       } catch (err) {
         console.error(err);
-        return json({ error: err.message }, 500);
+        return json({ error: err.message }, err.status || 500);
       }
     }
     return json({ error: 'Not found' }, 404);

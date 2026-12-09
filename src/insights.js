@@ -36,7 +36,7 @@ export async function netWorth(db) {
   let liabilities = 0;
   for (const a of accts) {
     const v = a.current || 0;
-    if (a.type === 'credit' || a.type === 'loan') liabilities += Math.abs(v);
+    if (a.type === 'credit' || a.type === 'loan') liabilities += v; // Plaid: negative = a credit the bank owes you
     else assets += v;
   }
   return { assets: round(assets), liabilities: round(liabilities), total: round(assets - liabilities) };
@@ -69,18 +69,22 @@ export async function overview(env, month) {
 
   // Money in: this month's deposits by source, last month's total, and the 3-month average
   const INCOME_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category='Income'`;
+  // dated by COUNT_DATE like spending, so a paycheck moved to another month counts there; the t.date
+  // window (a payment is never moved more than 2 months) keeps the date index in use
+  const IN_DATES = `${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ? AND t.date >= ? AND t.date <= ?`;
+  const inDates = (from, to) => [`${from}-01`, `${to}-31`, `${addMonths(from, -3)}-01`, `${addMonths(to, 3)}-31`];
   const sourcesIn = (m) => all(db, `SELECT t.merchant, ROUND(-SUM(t.amount), 2) AS amount, COUNT(*) AS n, MAX(t.date) AS lastDate,
                MAX(${LOGO_SQL}) AS logo, MAX(p.tile_color) AS tile_color, MAX(p.icon_url) AS icon, 'Income' AS category
              FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
-             WHERE ${INCOME_WHERE} AND t.date >= ? AND t.date <= ?
-             GROUP BY t.merchant ORDER BY amount DESC`, `${m}-01`, `${m}-31`);
+             WHERE ${INCOME_WHERE} AND ${IN_DATES}
+             GROUP BY t.merchant ORDER BY amount DESC`, ...inDates(m, m));
   const [incomeSources, prevIncomeSources, prevIncome, avgIncome] = await Promise.all([
     sourcesIn(month),
     sourcesIn(prev),
     first(db, `SELECT ROUND(-SUM(t.amount), 2) AS v FROM transactions t JOIN accounts a ON a.account_id=t.account_id
-               WHERE ${INCOME_WHERE} AND t.date >= ? AND t.date <= ?`, `${prev}-01`, `${prev}-31`),
+               WHERE ${INCOME_WHERE} AND ${IN_DATES}`, ...inDates(prev, prev)),
     first(db, `SELECT ROUND(-SUM(t.amount) / 3, 2) AS v FROM transactions t JOIN accounts a ON a.account_id=t.account_id
-               WHERE ${INCOME_WHERE} AND t.date >= ? AND t.date <= ?`, `${addMonths(month, -3)}-01`, `${prev}-31`),
+               WHERE ${INCOME_WHERE} AND ${IN_DATES}`, ...inDates(addMonths(month, -3), prev)),
   ]);
 
   const { limits, since } = budgets;
@@ -171,7 +175,7 @@ export async function recurring(env) {
   const rows = await all(db,
     `SELECT t.merchant, t.date, t.amount, t.category, ${LOGO_SQL} AS logo, p.tile_color AS tile_color, p.icon_url AS icon,
             a.name AS account, a.mask, a.type AS account_type, a.color AS account_color FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
-     WHERE a.type IN ('credit','depository') AND t.amount > 0 AND t.pending=0
+     WHERE a.type IN ('credit','depository') AND a.hidden=0 AND t.amount > 0 AND t.pending=0
        AND t.category NOT IN ('Transfer','Income') AND t.date >= ? ORDER BY t.date`, since);
 
   // merchants you marked "Not recurring"
@@ -203,7 +207,7 @@ export async function recurring(env) {
       merchant, category: s.category || 'Other', logo: s.logo, tile_color: s.tile_color, icon: s.icon,
       account: s.account, mask: s.mask, account_type: s.account_type, account_color: s.account_color,
       cadence, amount, variable, monthly: round(amount * PER_MONTH[cadence]), lastDate: s.last_date,
-      nextDate: s.next_date || nextChargeDate(s.last_date, cadence, 30), count: null, source: 'plaid',
+      nextDate: s.next_date || nextChargeDate(s.last_date, cadence, cadence === 'every 2 weeks' ? 14 : 15), count: null, source: 'plaid',
     });
   }
 

@@ -99,7 +99,8 @@ export async function rankCards(env, purchase) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     console.error('openai decisions', res.status, JSON.stringify(data.error || data).slice(0, 500));
-    throw new Error(res.status === 401 ? 'OpenAI rejected the API key' : res.status === 429 ? 'OpenAI is busy or out of credit. Try again later.' : 'Could not reach OpenAI. Try again.');
+    throw new Error(res.status === 401 ? 'OpenAI rejected the API key' : res.status === 429 ? 'OpenAI is busy or out of credit. Try again later.'
+      : res.status >= 500 ? 'Could not reach OpenAI. Try again.' : `OpenAI error ${res.status}${data.error?.message ? `: ${data.error.message}` : ''}`);
   }
   console.log('which-card usage', JSON.stringify(data.usage));
   const answers = Object.fromEntries((data.answers || []).map((a) => [a.name, a]));
