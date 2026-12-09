@@ -171,7 +171,7 @@ export async function recurring(env) {
   const rows = await all(db,
     `SELECT t.merchant, t.date, t.amount, t.category, ${LOGO_SQL} AS logo, p.tile_color AS tile_color, p.icon_url AS icon,
             a.name AS account, a.mask, a.type AS account_type, a.color AS account_color FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
-     WHERE a.type IN ('credit','depository') AND t.amount > 0 AND t.pending=0
+     WHERE a.type IN ('credit','depository') AND a.hidden=0 AND t.amount > 0 AND t.pending=0
        AND t.category NOT IN ('Transfer','Income') AND t.date >= ? ORDER BY t.date`, since);
 
   // merchants you marked "Not recurring"
@@ -203,7 +203,7 @@ export async function recurring(env) {
       merchant, category: s.category || 'Other', logo: s.logo, tile_color: s.tile_color, icon: s.icon,
       account: s.account, mask: s.mask, account_type: s.account_type, account_color: s.account_color,
       cadence, amount, variable, monthly: round(amount * PER_MONTH[cadence]), lastDate: s.last_date,
-      nextDate: s.next_date || nextChargeDate(s.last_date, cadence, 30), count: null, source: 'plaid',
+      nextDate: s.next_date || nextChargeDate(s.last_date, cadence, cadence === 'every 2 weeks' ? 14 : 15), count: null, source: 'plaid',
     });
   }
 
