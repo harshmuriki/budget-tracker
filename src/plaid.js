@@ -22,3 +22,7 @@ export async function plaid(env, path, body = {}) {
 export const RECONNECT_CODES = new Set([
   'ITEM_LOGIN_REQUIRED', 'PENDING_EXPIRATION', 'ACCESS_NOT_GRANTED', 'NO_ACCOUNTS', 'USER_PERMISSION_REVOKED',
 ]);
+
+// Set by the PENDING_EXPIRATION / PENDING_DISCONNECT webhooks. The connection still works until then, so a
+// successful sync keeps this warning (and the Reconnect button) until you reconnect.
+export const EXPIRING = 'The bank will stop sharing data soon: reconnect to keep it syncing';
