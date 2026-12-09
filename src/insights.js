@@ -6,12 +6,13 @@ import { NON_SPEND, GROUPS, BUCKETS, allocate } from './categories.js';
 const SPEND_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN (${NON_SPEND.map(() => '?').join(',')})`;
 
 export async function spendByCategory(db, fromDate, toDate) {
+  // the t.date window (a budget month is never more than 2 months from the date) lets the date index do the work
   return all(db,
     `SELECT t.category, ROUND(SUM(t.amount), 2) AS spent, COUNT(*) AS n
      FROM transactions t JOIN accounts a ON a.account_id=t.account_id
-     WHERE ${SPEND_WHERE} AND ${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ?
+     WHERE ${SPEND_WHERE} AND ${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ? AND t.date >= ? AND t.date <= ?
      GROUP BY t.category ORDER BY spent DESC`,
-    ...NON_SPEND, fromDate, toDate);
+    ...NON_SPEND, fromDate, toDate, `${addMonths(monthOf(fromDate), -3)}-01`, `${addMonths(monthOf(toDate), 3)}-31`);
 }
 
 // The Living budget's categories: the Overview's trend follows day-to-day spending, not bills
