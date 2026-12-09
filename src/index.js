@@ -1,4 +1,4 @@
-import { ensureSchema, all, first, getSettings, DEFAULT_SETTINGS, nowIso, batchChunks, localDate, monthOf, budgetsFor, INCOME_KEY, LOGO_SQL, PREFS_JOIN, COUNT_DATE, hexColor } from './db.js';
+import { ensureSchema, all, first, getSettings, DEFAULT_SETTINGS, nowIso, batchChunks, localDate, monthOf, budgetsFor, INCOME_KEY, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED, hexColor } from './db.js';
 import { plaid } from './plaid.js';
 import { syncAll, syncItem, getItem, refreshExtras } from './sync.js';
 import { plaidWebhook, ensureWebhooks, webhookUrl } from './webhooks.js';
@@ -141,7 +141,7 @@ route('GET', '/api/transactions/summary', async (env, req, url) => {
   const { where, args, hasCategory } = txFilters(p);
   // a refunded charge and its refund cancel out, so neither is in the totals
   const base = `FROM transactions t JOIN accounts a ON a.account_id=t.account_id WHERE ${where.join(' AND ')} AND a.hidden=0
-    AND NOT EXISTS (SELECT 1 FROM transactions x WHERE x.refund_of = t.id)`;
+    AND ${NOT_REFUNDED}`;
   const out = hasCategory ? 't.amount > 0' : `t.amount > 0 AND t.category NOT IN ('Income','Transfer')`;
   const inn = hasCategory ? 't.amount < 0' : `t.amount < 0 AND t.category = 'Income'`;
   const [days, cats, span] = await Promise.all([

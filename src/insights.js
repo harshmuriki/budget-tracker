@@ -1,9 +1,10 @@
-import { all, first, localDate, monthOf, addMonths, daysInMonth, budgetsFor, LOGO_SQL, PREFS_JOIN, COUNT_DATE } from './db.js';
+import { all, first, localDate, monthOf, addMonths, daysInMonth, budgetsFor, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED } from './db.js';
 import { NON_SPEND, GROUPS, BUCKETS, allocate } from './categories.js';
 
 // Spending = card/bank transactions on visible accounts, excluding income and transfers.
 // Spending is dated by COUNT_DATE, so a payment you moved to another month counts there.
-const SPEND_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN (${NON_SPEND.map(() => '?').join(',')})`;
+// A fully refunded charge and its refund count nowhere, as on Activity.
+const SPEND_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN (${NON_SPEND.map(() => '?').join(',')}) AND ${NOT_REFUNDED}`;
 
 export async function spendByCategory(db, fromDate, toDate) {
   // the t.date window (a budget month is never more than 2 months from the date) lets the date index do the work
@@ -337,12 +338,34 @@ function median(arr) {
 /**
  * Money you put into (+) or took out of (-) an investment account by this transaction, else 0.
  * Brokerages label it differently: cash deposits/withdrawals (Fidelity), IRA contributions/distributions,
- * or transfers with no security attached (Robinhood). A transfer of shares carries a security and isn't money.
+ * or transfers with no security attached (Robinhood). Shares moved in from (or out to) another brokerage
+ * count at what they were worth that day: the transfer's amount, else quantity x its price, else quantity x
+ * that day's close (prices, from transferPrices), since brokerages send these with amount and price 0.
  */
 const MONEY_SUBTYPES = ['deposit', 'withdrawal', 'contribution', 'distribution'];
-function moneyIn(t) {
+function moneyIn(t, prices) {
+  if (t.type === 'transfer' && t.security_id) {
+    const dir = Math.sign(t.quantity || -t.amount || 0); // shares in: +
+    const price = t.price > 0 ? t.price : prices?.get(t) || 0;
+    return dir * (t.amount ? Math.abs(t.amount) : Math.abs(t.quantity || 0) * price);
+  }
   const money = (t.type === 'cash' && MONEY_SUBTYPES.includes(t.subtype)) || (t.type === 'transfer' && !t.security_id);
   return money ? -(t.amount || 0) : 0; // Plaid: money into the account is negative
+}
+
+// The close on the day (or the last one in the week before) for each share transfer sent with no amount or price,
+// from the stored daily prices, keyed by the transaction; cash-fund shares are $1. Unknown ones are left out (count 0).
+async function transferPrices(db, txs, sec) {
+  const prices = new Map();
+  await Promise.all(txs.filter((t) => t.type === 'transfer' && t.security_id && !t.amount && !(t.price > 0)).map(async (t) => {
+    const s = sec[t.security_id] || {};
+    if (s.is_cash) { prices.set(t, 1); return; }
+    if (!s.ticker) return;
+    const r = await first(db, 'SELECT close FROM prices WHERE ticker=? AND date <= ? AND date >= ? ORDER BY date DESC LIMIT 1',
+      s.ticker, t.date, addDays(t.date, -7));
+    if (r?.close > 0) prices.set(t, r.close);
+  }));
+  return prices;
 }
 
 /**
@@ -403,9 +426,10 @@ export async function investments(env) {
   const monthOfDate = (d) => d.slice(0, 7);
   const byMonth = {};
   let deposited = 0; let withdrawn = 0; let dividends = 0;
+  const prices = await transferPrices(db, mine, sec);
   for (const t of mine) {
     const m = (byMonth[monthOfDate(t.date)] ||= { month: monthOfDate(t.date), deposits: 0, withdrawals: 0, dividends: 0 });
-    const moved = moneyIn(t);
+    const moved = moneyIn(t, prices);
     if (moved > 0) { m.deposits += moved; deposited += moved; }
     else if (moved < 0) { m.withdrawals -= moved; withdrawn -= moved; }
     else if (t.subtype === 'dividend' || t.subtype === 'interest' || t.subtype === 'qualified dividend' || t.subtype === 'non-qualified dividend') { m.dividends -= t.amount; dividends -= t.amount; }
@@ -497,6 +521,9 @@ export async function investmentHistory(env) {
     priceBook[id] = book;
   }
 
+  // what shares transferred in were worth, from the closes just stored (the same values investments() uses)
+  const prices = await transferPrices(db, mine, sec);
+
   // Value = settled cash + the money market fund + shares at that day's price.
   // Every transaction moves cash by its amount (Plaid: positive = cash out), so a purchase leaves cash
   // the day it happens even when the money market sale that pays for it settles days later.
@@ -507,7 +534,7 @@ export async function investmentHistory(env) {
   const points = [];
   for (let d = start; d <= today; d = addDays(d, 1)) {
     for (const t of byDate[d] || []) {
-      invested += moneyIn(t);
+      invested += moneyIn(t, prices);
       cash -= t.amount || 0;
       if (t.security_id && (t.type === 'buy' || t.type === 'sell' || t.type === 'transfer')) {
         if (sec[t.security_id]?.is_cash) fund += t.quantity || 0;
