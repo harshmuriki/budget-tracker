@@ -126,7 +126,10 @@ function transferCategory(detailed = '', text, name) {
 
 export function categorize(tx, rules) {
   const text = `${tx.merchant || ''} ${tx.name || ''}`.toLowerCase();
-  for (const r of rules) if (text.includes(r.pattern.toLowerCase())) return r.category;
+  // the most specific rule wins: "Amazon Prime" over "Amazon"
+  let rule = null;
+  for (const r of rules) if (text.includes(r.pattern.toLowerCase()) && (!rule || r.pattern.length > rule.pattern.length)) rule = r;
+  if (rule) return rule.category;
   const pfc = tx.personal_finance_category || {};
   let cat = fromPlaid(pfc.primary, pfc.detailed);
   if (pfc.primary === 'TRANSFER_IN' || pfc.primary === 'TRANSFER_OUT') cat = transferCategory(pfc.detailed || '', text, tx.name || '');
