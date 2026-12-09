@@ -778,7 +778,22 @@ function txMeta(t, showDate, withYear) {
   const elsewhere = t.budget_date && t.budget_date.slice(0, 7) !== t.date.slice(0, 7);
   return `<span class="tx-meta">${showDate ? `<span class="tx-date">${esc(shortDay(t.date, withYear))}</span>` : ''}
     <span class="chip-cat" style="--c:${c}">${esc(t.category)}</span>${elsewhere ? `<span class="tx-date">counts in ${esc(monthName(t.budget_date.slice(0, 7), { month: 'short' }))}</span>` : ''}
-    ${t.paid_now ? '<span class="tx-date">paid from bank</span>' : ''}${acctChip(t)}</span>`;
+    ${t.paid_now ? '<span class="tx-date">paid from bank</span>' : ''}${acctChip(t)}${p2pOf(t)?.memo ? `<span class="tx-memo">“${esc(p2pOf(t).memo)}”</span>` : ''}</span>`;
+}
+
+// Who a Zelle payment was from or to, and its note, from the bank's description:
+//   ZELLE FROM JANE DOE ON 11/16 REF # WFCT22WQ6DT9 ELECTRICITY   (Wells Fargo, Bank of America, Chase)
+//   Zelle payment from JANE DOE for "Rent"
+//   JANE DOE ON 12/02   (Bank of America, money in, filed under Zelle & Venmo)
+function p2pOf(t) {
+  const name = (t.name || '').trim();
+  let m = name.match(/^zelle (?:payment )?(from|to) (.+?) on \d{2}\/\d{2}(?:\s+ref\s*#\s*\S+)?\s*(.*)$/i);
+  if (m) return { dir: m[1].toLowerCase(), who: m[2], memo: m[3].trim() };
+  m = name.match(/^zelle (?:payment )?(from|to) (.+?)(?: for "([^"]*)")?$/i);
+  if (m) return { dir: m[1].toLowerCase(), who: m[2], memo: (m[3] || '').trim() };
+  m = t.category === 'Zelle & Venmo' && name.match(/^([a-z][a-z .'-]*) on \d{2}\/\d{2}$/i);
+  if (m) return { dir: t.amount < 0 ? 'from' : 'to', who: m[1], memo: '' };
+  return null;
 }
 
 // The card or account a charge went on: a tiny card in its Accounts-page color, short name, last four
@@ -786,7 +801,7 @@ const acctChip = (t) => (t.account ? `<span class="chip-acct"><span class="mini-
 
 function txRow(t, { showDate = false, withYear } = {}) {
   return `<button class="row" data-id="${esc(t.id)}">${tile(t)}
-    <span class="grow"><span class="title ellipsis" style="display:block">${esc(nice(t.merchant || t.name))}${t.pending ? '<span class="tag">pending</span>' : ''}${t.refunded_on ? '<span class="tag">refunded</span>' : ''}</span>
+    <span class="grow"><span class="title ellipsis" style="display:block">${esc(p2pOf(t) ? `Zelle ${p2pOf(t).dir} ${nice(p2pOf(t).who)}` : nice(t.merchant || t.name))}${t.pending ? '<span class="tag">pending</span>' : ''}${t.refunded_on ? '<span class="tag">refunded</span>' : ''}</span>
       ${txMeta(t, showDate, withYear)}</span>
     <span class="amount ${t.amount < 0 ? 'in' : ''}${t.refunded_on ? ' refunded' : ''}">${txAmt(t.amount)}</span></button>`;
 }
@@ -2455,8 +2470,25 @@ function drawInvChart(el, months) {
     if (hv) g += `<rect x="${x.toFixed(1)}" y="${(padT + ih - hd - hv - 1).toFixed(1)}" width="${barW.toFixed(1)}" height="${hv.toFixed(1)}" rx="1.5" fill="var(--pos)"><title>${esc(monthName(m.month))}: ${fmt(m.dividends)} in dividends</title></rect>`;
     if (m.deposits) g += `<text class="v" x="${(x + barW / 2).toFixed(1)}" y="${(padT + ih - hd - hv - 6).toFixed(1)}" text-anchor="middle">${esc(fmtShort(m.deposits))}</text>`;
     g += `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 4}" text-anchor="middle">${esc(monthName(m.month, { month: 'short' }))}</text>`;
+    // the whole column is the tap target, so a short bar is still easy to hit
+    if (m.items?.length) g += `<rect class="bar-hit" data-i="${i}" x="${(i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H}" fill="transparent"><title>${esc(monthName(m.month))}</title></rect>`;
   });
   el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Money added each month">${g}</svg>`;
+  el.onclick = (e) => { const hit = e.target.closest('.bar-hit'); if (hit) openInvMonth(months[Number(hit.dataset.i)]); };
+}
+
+// Tap a month's bar: the deposits, withdrawals and dividends that make it up
+function openInvMonth(m) {
+  const kinds = { deposit: ['Deposit', 'pos'], withdrawal: ['Withdrawal', 'neg'], dividend: ['Dividend', 'pos'] };
+  const items = [...m.items].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const sums = [m.deposits && `${fmt(m.deposits)} deposited`, m.withdrawals && `${fmt(m.withdrawals)} taken out`, m.dividends && `${fmt(m.dividends)} in dividends`].filter(Boolean).join(' · ');
+  openSheet(`<div class="sheet-head"><div class="grow"><div class="title">${esc(monthName(m.month))}</div><div class="meta">${esc(sums)}</div></div></div>
+    <div class="rows sheet-rows">${items.map((t) => {
+      const [label, tone] = kinds[t.kind];
+      return `<div><span class="inv-kind ${tone}">${label}</span>
+        <span class="grow ellipsis">${esc(nice(t.name))}<span class="meta" style="display:block">${esc(shortDay(t.date))}${t.account ? ` · ${esc(t.account)}` : ''}</span></span>
+        <span class="amount ${tone === 'pos' ? 'in' : ''}">${t.amount < 0 ? '−' : '+'}${fmt(Math.abs(t.amount))}</span></div>`;
+    }).join('')}</div>`);
 }
 
 async function renderSettings() {

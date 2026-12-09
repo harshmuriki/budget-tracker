@@ -1,7 +1,7 @@
 // Caches the app shell so it opens instantly; data (/api) always comes from the network.
 // Bump CACHE and the ?v= numbers in index.html together when the app changes.
-const CACHE = 'budget-v81';
-const SHELL = ['/', '/style.css?v=81', '/app.js?v=81', '/manifest.webmanifest', '/icons/icon.svg'];
+const CACHE = 'budget-v83';
+const SHELL = ['/', '/style.css?v=83', '/app.js?v=83', '/manifest.webmanifest', '/icons/icon.svg'];
 
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(
