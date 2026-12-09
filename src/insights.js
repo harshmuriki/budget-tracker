@@ -78,13 +78,14 @@ export async function overview(env, month) {
              FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
              WHERE ${INCOME_WHERE} AND ${IN_DATES}
              GROUP BY t.merchant ORDER BY amount DESC`, ...inDates(m, m));
-  const [incomeSources, prevIncomeSources, prevIncome, avgIncome] = await Promise.all([
+  const [incomeSources, prevIncomeSources, prevIncome, avgIncome, incomeMonths] = await Promise.all([
     sourcesIn(month),
     sourcesIn(prev),
     first(db, `SELECT ROUND(-SUM(t.amount), 2) AS v FROM transactions t JOIN accounts a ON a.account_id=t.account_id
                WHERE ${INCOME_WHERE} AND ${IN_DATES}`, ...inDates(prev, prev)),
-    first(db, `SELECT ROUND(-SUM(t.amount) / 3, 2) AS v FROM transactions t JOIN accounts a ON a.account_id=t.account_id
+    first(db, `SELECT -SUM(t.amount) AS v FROM transactions t JOIN accounts a ON a.account_id=t.account_id
                WHERE ${INCOME_WHERE} AND ${IN_DATES}`, ...inDates(addMonths(month, -3), prev)),
+    monthsWithData(db, addMonths(month, -3), prev),
   ]);
 
   const { limits, since } = budgets;
@@ -99,7 +100,7 @@ export async function overview(env, month) {
     // the trend chart is Living only, so its comparison is too
     prevLivingToDate: round(prevToDate.filter((c) => LIVING_CATS.includes(c.category)).reduce((s, c) => s + c.spent, 0)),
     categories, cumulative: isCurrent ? cumulative.slice(0, dayNum) : cumulative, prevCumulative,
-    incomeSources, prevIncome: prevIncome?.v || 0, avgIncome: avgIncome?.v || 0,
+    incomeSources, prevIncome: prevIncome?.v || 0, avgIncome: round((avgIncome?.v || 0) / incomeMonths),
     // last month's payers not seen yet this month: expected around the same day
     expectedIncome: isCurrent ? prevIncomeSources
       .filter((r) => r.amount > 0 && !incomeSources.some((c) => c.merchant === r.merchant))
@@ -160,8 +161,18 @@ export async function categoryAverages(env, month) {
   const thisMonth = month || monthOf(localDate(env));
   const from = `${addMonths(thisMonth, -3)}-01`;
   const to = `${addMonths(thisMonth, -1)}-31`;
-  const rows = await spendByCategory(env.DB, from, to);
-  return Object.fromEntries(rows.map((r) => [r.category, round(r.spent / 3)]));
+  const [rows, n] = await Promise.all([spendByCategory(env.DB, from, to), monthsWithData(env.DB, addMonths(thisMonth, -3), addMonths(thisMonth, -1))]);
+  return Object.fromEntries(rows.map((r) => [r.category, round(r.spent / n)]));
+}
+
+// How many months from..to (YYYY-MM) come after the first transaction, at least 1, so an average
+// over a window that starts before there was any history isn't spread over the empty months
+async function monthsWithData(db, from, to) {
+  const r = await first(db, 'SELECT MIN(date) AS d FROM transactions');
+  const start = r?.d ? monthOf(r.d) : to;
+  let n = 0;
+  for (let m = from; m <= to; m = addMonths(m, 1)) if (m >= start) n++;
+  return Math.max(1, n);
 }
 
 /** Finds charges that repeat on a regular schedule (subscriptions, bills). */
