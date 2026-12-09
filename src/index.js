@@ -167,6 +167,8 @@ route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
   if (!category) { if (stmts.length) await env.DB.batch(stmts); return { ok: true, updated }; }
   stmts.push(env.DB.prepare('UPDATE transactions SET category=?, user_category=1 WHERE id=?').bind(category, params.id));
   if (applyToMerchant && tx.merchant) {
+    // one rule per merchant whatever its case, so an older "STARBUCKS" rule can't outrank this one
+    stmts.push(env.DB.prepare('DELETE FROM rules WHERE LOWER(pattern)=LOWER(?) AND pattern<>?').bind(tx.merchant, tx.merchant));
     stmts.push(env.DB.prepare('INSERT INTO rules (pattern, category) VALUES (?, ?) ON CONFLICT(pattern) DO UPDATE SET category=excluded.category').bind(tx.merchant, category));
     stmts.push(env.DB.prepare('UPDATE transactions SET category=?, user_category=1 WHERE LOWER(merchant)=LOWER(?)').bind(category, tx.merchant));
     updated = (await first(env.DB, 'SELECT COUNT(*) AS n FROM transactions WHERE LOWER(merchant)=LOWER(?)', tx.merchant)).n;

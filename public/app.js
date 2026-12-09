@@ -1286,6 +1286,7 @@ async function renderActivity(params) {
   let offset = 0;
   let rowsById = {};
   let lastDate = '';
+  let loadSeq = 0;
   // The same filters drive the list and the summary above it
   const filterQuery = () => {
     const qs = new URLSearchParams();
@@ -1302,6 +1303,7 @@ async function renderActivity(params) {
   };
   const load = async (reset) => {
     const list = document.getElementById('list');
+    const seq = ++loadSeq;
     if (reset) { offset = 0; rowsById = {}; lastDate = ''; list.innerHTML = ''; }
     const qs = filterQuery();
     qs.set('limit', 60); qs.set('offset', offset); qs.set('sort', state.sort);
@@ -1309,6 +1311,8 @@ async function renderActivity(params) {
     const summary = reset ? loadSummary().catch(() => {}) : null;
     const { rows, hasMore } = await api(`/api/transactions?${qs}`);
     await summary;
+    // a newer search or filter started meanwhile: its rows replace these, not join them
+    if (seq !== loadSeq) return;
     offset += rows.length;
     if (!rows.length && reset) list.innerHTML = '<section class="card empty">No transactions</section>';
     let html = '';
