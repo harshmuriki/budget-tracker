@@ -136,3 +136,24 @@ export function categorize(tx, rules) {
   if (!['Transfer', 'Income', P2P].includes(cat) && SUBSCRIPTION_RE.test(text)) return 'Subscriptions';
   return cat;
 }
+
+/**
+ * Money sent to or received from a person (Zelle, Venmo, ...), judged from the bank's description,
+ * so a Zelle the memo rule filed under Housing still counts as one.
+ */
+export const isPeerPayment = (t) => P2P_RE.test(`${t.merchant || ''} ${t.name || ''}`) || NAME_ON_DATE_RE.test((t.name || '').trim());
+
+/**
+ * Who a Zelle payment was from or to, and its note, from the bank's description (public/app.js p2pOf
+ * reads it the same way). null when the description doesn't name a person.
+ */
+export function p2pOf(t) {
+  const name = (t.name || '').trim();
+  let m = name.match(/^zelle (?:payment )?(from|to) (.+?) on \d{2}\/\d{2}(?:\s+ref\s*#\s*\S+)?\s*(.*)$/i);
+  if (m) return { dir: m[1].toLowerCase(), who: m[2], memo: m[3].trim() };
+  m = name.match(/^zelle (?:payment )?(from|to) (.+?)(?: for "([^"]*)")?$/i);
+  if (m) return { dir: m[1].toLowerCase(), who: m[2], memo: (m[3] || '').trim() };
+  m = name.match(/^([a-z][a-z .'-]*) on \d{2}\/\d{2}$/i);
+  if (m) return { dir: t.amount < 0 ? 'from' : 'to', who: m[1], memo: '' };
+  return null;
+}

@@ -55,6 +55,9 @@ const SCHEMA = [
     last_payment_amount REAL, last_payment_date TEXT, is_overdue INTEGER, apr REAL, updated_at TEXT)`,
   // Each card's public benefits as looked up on the web (src/research.js): JSON in data, NULL until a lookup succeeds
   `CREATE TABLE IF NOT EXISTS card_perks (account_id TEXT PRIMARY KEY, data TEXT, fetched_at TEXT, error TEXT)`,
+  // Whose Zelles paid back which merchant's charge (rent from a roommate): their next Zelle suggests that merchant
+  // first. sender is the name in the Zelle's description; since is the latest Zelle you linked from them.
+  `CREATE TABLE IF NOT EXISTS payback_memory (sender TEXT PRIMARY KEY COLLATE NOCASE, merchant TEXT NOT NULL, since TEXT)`,
 ];
 // Columns added after a table first shipped
 const MIGRATIONS = [
@@ -87,6 +90,12 @@ const MIGRATIONS = [
   'CREATE INDEX IF NOT EXISTS tx_paid_for ON transactions(paid_for) WHERE paid_for IS NOT NULL',
   'CREATE INDEX IF NOT EXISTS tx_refund_of ON transactions(refund_of) WHERE refund_of IS NOT NULL',
   'CREATE INDEX IF NOT EXISTS tx_funds ON transactions(funds) WHERE funds IS NOT NULL',
+  // On a Zelle or Venmo someone sent you: the id of the charge it pays back (you link it from its sheet). The Zelle
+  // then takes the charge's category and month, so the charge counts net of it ($120 dinner - $60 = $60 Dining).
+  'ALTER TABLE transactions ADD COLUMN payback_of TEXT',
+  // ...and what it was before linking (JSON: category, user_category, budget_date), put back when it's unlinked
+  'ALTER TABLE transactions ADD COLUMN payback_was TEXT',
+  'CREATE INDEX IF NOT EXISTS tx_payback_of ON transactions(payback_of) WHERE payback_of IS NOT NULL',
 ];
 
 // A color from the browser: '#rrggbb' or nothing
