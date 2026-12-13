@@ -270,7 +270,7 @@ route('GET', '/api/transactions/:id/payback-candidates', async (env, req, url, p
       ORDER BY t.date DESC, t.id LIMIT 20`, z.date, z.date, like, like);
   } else {
     rows = await all(env.DB, `SELECT ${CHARGE_COLS} ${CHARGE_FROM}
-      WHERE t.date BETWEEN date(?, '-30 day') AND ? AND ${CHARGE_OK} AND a.hidden = 0`, z.date, z.date);
+      WHERE t.date BETWEEN date(?, '-30 day') AND date(?, '+10 day') AND ${CHARGE_OK} AND a.hidden = 0`, z.date, z.date); // a roommate can pay before the rent posts
   }
   // how far the Zelle is from the whole charge or a simple share of it (share: the one it matches to 1%)
   const score = (c) => {
