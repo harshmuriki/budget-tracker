@@ -1,4 +1,4 @@
-import { ensureSchema, all, first, getSettings, DEFAULT_SETTINGS, nowIso, batchChunks, localDate, monthOf, budgetsFor, INCOME_KEY, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED, hexColor } from './db.js';
+import { ensureSchema, all, first, getSettings, DEFAULT_SETTINGS, nowIso, batchChunks, localDate, monthOf, budgetsFor, INCOME_KEY, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED, NOT_EXCLUDED, hexColor } from './db.js';
 import { plaid } from './plaid.js';
 import { syncAll, syncItem, getItem, refreshExtras } from './sync.js';
 import { plaidWebhook, ensureWebhooks, webhookUrl } from './webhooks.js';
@@ -9,6 +9,7 @@ import { CARD_CATALOG, catalogChoices } from './cards.js';
 import { yourCards, rankCards } from './advisor.js';
 import { refreshPerks } from './research.js';
 import { oidcEnabled, sessionUser, handleAuth } from './oidc.js';
+import { listLabels, saveLabel, deleteLabel, setTxLabel } from './labels.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
@@ -94,6 +95,13 @@ function monthOfParam(p) {
   return m || null;
 }
 
+// A label id from the URL or a body; anything else is the caller's mistake (400)
+function labelIdOf(v) {
+  const id = Number(v);
+  if (!Number.isInteger(id) || id < 1) throw Object.assign(new Error('label must be a label id'), { status: 400 });
+  return id;
+}
+
 // The WHERE clause shared by the transaction list and its summary
 function txFilters(p) {
   // A payment that paid off one charge at once, or a refund of a whole charge, shows as part of that charge
@@ -114,7 +122,10 @@ function txFilters(p) {
     const q = `%${p.get('q').replace(/[\\%_]/g, '\\$&')}%`;
     where.push("(t.merchant LIKE ? ESCAPE '\\' OR t.name LIKE ? ESCAPE '\\')"); args.push(q, q);
   }
-  return { where, args, hasCategory: Boolean(p.get('category') || cats.length) };
+  // one trip or event label (labels.id)
+  const label = p.get('label') ? labelIdOf(p.get('label')) : null;
+  if (label) { where.push('t.label_id = ?'); args.push(label); }
+  return { where, args, hasCategory: Boolean(p.get('category') || cats.length), hasLabel: Boolean(label) };
 }
 
 route('GET', '/api/transactions', async (env, req, url) => {
@@ -127,6 +138,7 @@ route('GET', '/api/transactions', async (env, req, url) => {
             t.logo IS NOT NULL AS has_logo, COALESCE(p.hide_logo, 0) AS logo_hidden,
             EXISTS (SELECT 1 FROM transactions x WHERE x.paid_for = t.id) AS paid_now,
             (SELECT x.date FROM transactions x WHERE x.refund_of = t.id) AS refunded_on,
+            t.label_id, (SELECT l.name FROM labels l WHERE l.id = t.label_id) AS label,
             a.name AS account, a.mask, a.type AS account_type, a.color AS account_color
      FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
      WHERE ${where.join(' AND ')} AND a.hidden=0 ORDER BY ${TX_SORTS[p.get('sort')] || TX_SORTS.recent} LIMIT ? OFFSET ?`,
@@ -136,12 +148,14 @@ route('GET', '/api/transactions', async (env, req, url) => {
 
 // Totals and a day-by-day series for whatever the Activity page is filtered to.
 // Without a category filter, "out" is spending (no transfers or card payments) and "in" is income.
+// "net" is everything in view added up (a label's total). A label kept out of budgets is left out
+// unless the view is that label.
 route('GET', '/api/transactions/summary', async (env, req, url) => {
   const p = url.searchParams;
-  const { where, args, hasCategory } = txFilters(p);
+  const { where, args, hasCategory, hasLabel } = txFilters(p);
   // a refunded charge and its refund cancel out, so neither is in the totals
   const base = `FROM transactions t JOIN accounts a ON a.account_id=t.account_id WHERE ${where.join(' AND ')} AND a.hidden=0
-    AND ${NOT_REFUNDED}`;
+    AND ${NOT_REFUNDED}${hasLabel ? '' : ` AND ${NOT_EXCLUDED}`}`;
   const out = hasCategory ? 't.amount > 0' : `t.amount > 0 AND t.category NOT IN ('Income','Transfer')`;
   const inn = hasCategory ? 't.amount < 0' : `t.amount < 0 AND t.category = 'Income'`;
   const [days, cats, span] = await Promise.all([
@@ -150,7 +164,7 @@ route('GET', '/api/transactions/summary', async (env, req, url) => {
                  ${base} GROUP BY ${COUNT_DATE} ORDER BY ${COUNT_DATE}`, ...args),
     all(env.DB, `SELECT t.category, ROUND(SUM(t.amount), 2) AS spent ${base} AND ${out} GROUP BY t.category ORDER BY spent DESC`, ...args),
     first(env.DB, `SELECT MIN(t.date) AS first, MAX(t.date) AS last, MIN(${COUNT_DATE}) AS countFirst, MAX(${COUNT_DATE}) AS countLast,
-                   COUNT(*) AS n ${base}`, ...args),
+                   COUNT(*) AS n, ROUND(COALESCE(SUM(t.amount), 0), 2) AS net ${base}`, ...args),
   ]);
   // the bars go by the month each row counts in, so the range covers those dates (a charge moved
   // to next month still gets its bar)
@@ -164,6 +178,7 @@ route('GET', '/api/transactions/summary', async (env, req, url) => {
     last: span?.last || null,
     out: Math.round(days.reduce((s, d) => s + d.out, 0) * 100) / 100,
     in: Math.round(days.reduce((s, d) => s + d.inn, 0) * 100) / 100,
+    net: span?.net || 0,
     days: days.map((d) => ({ date: d.date, out: d.out, in: d.inn, n: d.n })),
     categories: cats,
   };
@@ -191,6 +206,28 @@ route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
   }
   await env.DB.batch(stmts);
   return { ok: true, updated };
+});
+
+// A transaction's trip or event label: { label_id } to put one on by hand, DELETE to take it off
+// (that label then never tags it on its own again)
+route('PUT', '/api/transactions/:id/label', async (env, req, url, params) => {
+  const { label_id } = await req.json();
+  await setTxLabel(env.DB, params.id, labelIdOf(label_id));
+  return { ok: true };
+});
+route('DELETE', '/api/transactions/:id/label', async (env, req, url, params) => {
+  await setTxLabel(env.DB, params.id, null);
+  return { ok: true };
+});
+
+// ---------- Labels (trips and events) ----------
+// { name, start_date, end_date (null = still going), exclude (keep out of budgets) }; saving tags the dates right away
+route('GET', '/api/labels', (env) => listLabels(env.DB));
+route('POST', '/api/labels', async (env, req) => saveLabel(env, null, await req.json()));
+route('PATCH', '/api/labels/:id', async (env, req, url, params) => saveLabel(env, labelIdOf(params.id), await req.json()));
+route('DELETE', '/api/labels/:id', async (env, req, url, params) => {
+  await deleteLabel(env.DB, labelIdOf(params.id));
+  return { ok: true };
 });
 
 // A merchant's icon: Plaid's logo, the category icon on tile_color, or your own image link (icon_url)

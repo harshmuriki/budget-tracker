@@ -332,6 +332,28 @@ aside#side { display: none; }
 .tag { font-size: 12px; line-height: 16px; color: var(--ink-3); border: 1px solid var(--line-2); border-radius: 6px; padding: 0 6px; margin-left: 8px; font-weight: 400; }
 .tag.neg { color: var(--neg); border-color: color-mix(in srgb, var(--neg) 35%, transparent); }
 
+/* ---------- trip and event labels ---------- */
+.chip-label { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px 0 6px; border-radius: 6px; min-width: 0; max-width: 40%; color: var(--accent-text); background: var(--accent-wash); font-weight: 500; }
+.chip-label .i, .label-picks .i { width: 12px; height: 12px; flex: none; }
+.label-sum { margin-bottom: 16px; }
+.ls-head { display: flex; align-items: flex-start; gap: 12px; }
+.ls-head .grow { flex: 1; min-width: 0; }
+.ls-head .small .i { width: 12px; height: 12px; vertical-align: -1px; }
+.ls-name { font-size: 17px; line-height: 24px; font-weight: 500; margin-top: 2px; }
+.label-list { margin-top: 12px; border-radius: 14px; background: var(--raised); overflow: hidden; }
+.label-list .row, .rows .row[data-label] { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 8px 12px; text-align: left; }
+.rows .row[data-label] { padding: 12px 20px; }
+.label-list .row + .row { border-top: 1px solid var(--line); }
+.label-list .row:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.label-list .grow { flex: 1; min-width: 0; }
+.label-list .lead, .rows .row .lead { color: var(--ink-3); flex: none; }
+.label-list .chev, .rows .row[data-label] .chev { color: var(--ink-3); width: 18px; height: 18px; flex: none; }
+.label-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.label-dates label { display: block; min-width: 0; }
+.label-picks { display: flex; flex-wrap: wrap; gap: 6px; }
+.label-picks button { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 16px; background: var(--raised); color: var(--ink-2); font-size: 13px; font-weight: 500; max-width: 100%; }
+.label-picks button[aria-pressed="true"] { background: var(--card); color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--accent); }
+
 /* ---------- budget bar ---------- */
 .bar { position: relative; height: 6px; border-radius: 3px; background: var(--track); margin-top: 8px; }
 .bar > .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--ink-3); }

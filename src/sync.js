@@ -2,6 +2,7 @@ import { plaid, RECONNECT_CODES, EXPIRING } from './plaid.js';
 import { categorize, countsInFromMemo } from './categories.js';
 import { all, first, batchChunks, nowIso } from './db.js';
 import { cleanName, wireName } from './names.js';
+import { tagNewRows } from './labels.js';
 
 async function saveAccounts(env, itemId, accounts) {
   const db = env.DB;
@@ -150,12 +151,28 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
          WHERE id=?2 AND EXISTS (SELECT 1 FROM transactions WHERE id=?1 AND budget_date IS NOT NULL)`,
       ).bind(t.pending_transaction_id, t.transaction_id));
     }
-    for (const r of removed) stmts.push(db.prepare('DELETE FROM transactions WHERE id=?').bind(r.transaction_id));
+    // ...and its trip label (or that you took one off it)
+    for (const t of added) {
+      if (!t.pending_transaction_id) continue;
+      stmts.push(db.prepare(
+        `UPDATE transactions SET label_id=(SELECT label_id FROM transactions WHERE id=?1), label_manual=(SELECT label_manual FROM transactions WHERE id=?1)
+         WHERE id=?2 AND label_id IS NULL AND EXISTS (SELECT 1 FROM transactions WHERE id=?1 AND label_id IS NOT NULL)`,
+      ).bind(t.pending_transaction_id, t.transaction_id));
+      stmts.push(db.prepare('INSERT OR IGNORE INTO label_removed (label_id, tx_id) SELECT label_id, ?2 FROM label_removed WHERE tx_id=?1')
+        .bind(t.pending_transaction_id, t.transaction_id));
+    }
+    for (const r of removed) {
+      stmts.push(db.prepare('DELETE FROM transactions WHERE id=?').bind(r.transaction_id));
+      stmts.push(db.prepare('DELETE FROM label_removed WHERE tx_id=?').bind(r.transaction_id));
+    }
     stmts.push(db.prepare(`UPDATE items SET cursor=?, ${OK_STATUS}, last_sync=? WHERE item_id=?`).bind(cursor, EXPIRING, EXPIRING, stamp, item.item_id));
     await batchChunks(db, stmts);
     // pairs only change when transactions do (most syncs bring nothing new)
     if (added.length || modified.length || removed.length) await pairTransactions(db);
     if (!hasMore) await refreshExtras(env, item);
+    // trip labels take charges that post after you made the label (only labels whose dates touch these rows),
+    // after the recurring streams are fresh so rent and subscriptions stay out
+    if (added.length || modified.length) await tagNewRows(env, [...added, ...modified].map((t) => t.date)).catch((e) => console.error('labels', e.message));
 
     return { added: firstSync ? [] : added, hasMore, count: added.length };
   } catch (err) {

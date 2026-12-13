@@ -55,6 +55,14 @@ const SCHEMA = [
     last_payment_amount REAL, last_payment_date TEXT, is_overdue INTEGER, apr REAL, updated_at TEXT)`,
   // Each card's public benefits as looked up on the web (src/research.js): JSON in data, NULL until a lookup succeeds
   `CREATE TABLE IF NOT EXISTS card_perks (account_id TEXT PRIMARY KEY, data TEXT, fetched_at TEXT, error TEXT)`,
+  // Trip and event labels: spending from start_date to end_date (NULL = still going) is tagged with it
+  // (src/labels.js). exclude=1 keeps its transactions out of every spending total (NOT_EXCLUDED).
+  `CREATE TABLE IF NOT EXISTS labels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, start_date TEXT NOT NULL, end_date TEXT,
+    exclude INTEGER DEFAULT 0, created_at TEXT)`,
+  // Transactions you took a label off: that label never tags them again on its own
+  `CREATE TABLE IF NOT EXISTS label_removed (label_id INTEGER NOT NULL, tx_id TEXT NOT NULL, PRIMARY KEY (label_id, tx_id))`,
+  `CREATE INDEX IF NOT EXISTS label_removed_tx ON label_removed(tx_id)`, // carried from a pending charge to its posted one
 ];
 // Columns added after a table first shipped
 const MIGRATIONS = [
@@ -87,6 +95,11 @@ const MIGRATIONS = [
   'CREATE INDEX IF NOT EXISTS tx_paid_for ON transactions(paid_for) WHERE paid_for IS NOT NULL',
   'CREATE INDEX IF NOT EXISTS tx_refund_of ON transactions(refund_of) WHERE refund_of IS NOT NULL',
   'CREATE INDEX IF NOT EXISTS tx_funds ON transactions(funds) WHERE funds IS NOT NULL',
+  // The trip or event label on a transaction (labels.id), NULL = none; label_manual=1 when you added it yourself,
+  // so changing the label's dates doesn't take it off
+  'ALTER TABLE transactions ADD COLUMN label_id INTEGER',
+  'ALTER TABLE transactions ADD COLUMN label_manual INTEGER DEFAULT 0',
+  'CREATE INDEX IF NOT EXISTS tx_label ON transactions(label_id) WHERE label_id IS NOT NULL',
 ];
 
 // A color from the browser: '#rrggbb' or nothing
@@ -98,6 +111,10 @@ export const COUNT_DATE = 'COALESCE(t.budget_date, t.date)';
 // Leaves out a refund of a whole charge and the charge it refunds (table aliased t): the pair cancels
 // out, so neither counts in any spending total, whichever months they fall in. Both halves use tx_refund_of.
 export const NOT_REFUNDED = 't.refund_of IS NULL AND NOT EXISTS (SELECT 1 FROM transactions x WHERE x.refund_of = t.id)';
+
+// Leaves out transactions whose label is set to "Keep out of budgets" (table aliased t), like a hidden
+// transaction. The subquery doesn't depend on t, so SQLite reads the small labels table once per query.
+export const NOT_EXCLUDED = '(t.label_id IS NULL OR t.label_id NOT IN (SELECT id FROM labels WHERE exclude = 1))';
 
 // Logo to show for a transaction row aliased t, honoring merchant_prefs (join aliased p)
 export const LOGO_SQL = `CASE WHEN p.hide_logo=1 THEN NULL ELSE t.logo END`;
