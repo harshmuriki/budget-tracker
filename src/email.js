@@ -1,4 +1,4 @@
-import { all, first, getSettings, localDate, monthOf, nowIso, budgetsFor, NOT_REFUNDED } from './db.js';
+import { all, first, getSettings, localDate, monthOf, nowIso, budgetsFor, NOT_REFUNDED, NOT_EXCLUDED } from './db.js';
 import { overview, spendByCategory, recurring, budgetModel } from './insights.js';
 import { cleanName, wireName } from './names.js';
 
@@ -105,6 +105,8 @@ export async function checkAlerts(env, added) {
       if (t.pending_transaction_id && (await alreadySent(db, `large:${t.pending_transaction_id}`))) continue;
       const key = `large:${t.transaction_id}`;
       if (await alreadySent(db, key)) continue;
+      // on a label kept out of budgets (a trip you're not counting): no alert
+      if (await first(db, `SELECT 1 FROM transactions t WHERE t.id = ? AND NOT ${NOT_EXCLUDED}`, t.transaction_id)) continue;
       const acct = await first(db, 'SELECT name, mask FROM accounts WHERE account_id=?', t.account_id);
       lines.push(row(`${esc(wireName(t.name) || t.merchant_name || cleanName(t.name))}<br><span style="color:#8a8a80;font-size:12px">${esc(t.date)} · ${esc(acct?.name)} ····${esc(acct?.mask)}${t.pending ? ' · pending' : ''}</span>`, money(t.amount)));
       marks.push(markSent(db, key));
@@ -152,7 +154,7 @@ export async function sendSummary(env, kind) {
   const periodTotal = period.reduce((s, r) => s + r.spent, 0);
   const txs = await all(db,
     `SELECT t.merchant, t.amount, t.date FROM transactions t JOIN accounts a ON a.account_id=t.account_id
-     WHERE a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN ('Income','Transfer') AND ${NOT_REFUNDED}
+     WHERE a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN ('Income','Transfer') AND ${NOT_REFUNDED} AND ${NOT_EXCLUDED}
        AND t.date >= ? AND t.date <= ? ORDER BY t.amount DESC LIMIT 5`, start, end);
 
   let html = `<p style="font-size:15px">You spent <b>${money(periodTotal)}</b> ${kind === 'weekly' ? `in the last 7 days (${start} to ${end})` : `yesterday (${end})`}.</p>`;

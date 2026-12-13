@@ -57,6 +57,7 @@ const ICONS = {
   investments: '<path d="M22 7 13.5 15.5 8.5 10.5 2 17"/><path d="M16 7h6v6"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   sort: '<path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 4v16"/>',
+  tag: '<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r="1"/>',
 };
 const icon = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
@@ -777,7 +778,7 @@ function txMeta(t, showDate, withYear) {
   // counted in another month's budget (a December rent share paid in November)
   const elsewhere = t.budget_date && t.budget_date.slice(0, 7) !== t.date.slice(0, 7);
   return `<span class="tx-meta">${showDate ? `<span class="tx-date">${esc(shortDay(t.date, withYear))}</span>` : ''}
-    <span class="chip-cat" style="--c:${c}">${esc(t.category)}</span>${elsewhere ? `<span class="tx-date">counts in ${esc(monthName(t.budget_date.slice(0, 7), { month: 'short' }))}</span>` : ''}
+    <span class="chip-cat" style="--c:${c}">${esc(t.category)}</span>${t.label ? `<span class="chip-label">${icon('tag')}<span class="ellipsis">${esc(t.label)}</span></span>` : ''}${elsewhere ? `<span class="tx-date">counts in ${esc(monthName(t.budget_date.slice(0, 7), { month: 'short' }))}</span>` : ''}
     ${t.paid_now ? '<span class="tx-date">paid from bank</span>' : ''}${t.paid_back > 0 ? `<span class="tx-date">${esc(fmt(t.paid_back))} paid back</span>` : ''}${t.payback_hint ? `<span class="tag link">Link to ${esc(nice(t.payback_hint))}?</span>` : ''}${acctChip(t)}${t.payback_of && p2pOf(t) ? `<span class="tx-memo">${esc(nice(p2pOf(t).who))}</span>` : ''}${p2pOf(t)?.memo ? `<span class="tx-memo">“${esc(p2pOf(t).memo)}”</span>` : ''}</span>`;
 }
 
@@ -1209,7 +1210,7 @@ state.sort = 'recent';
 // The URL is the Activity view: every filter lives in the URL, so each change is its own page
 // in history (Back and Forward step through them) and any view can be bookmarked.
 //   cat=Dining | bucket:Living | group:Food   month=2026-08 | dates=30d | from=…&to=…
-//   sort=high   q=uber   merchant=Staples
+//   sort=high   q=uber   merchant=Staples   label=3 (a trip or event label's id)
 const monthEnd = (m) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10); };
 const isDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
 function rangeFromParams(p) {
@@ -1221,10 +1222,11 @@ function rangeFromParams(p) {
   const preset = DATE_PRESETS.find((d) => d.key === p.get('dates'));
   return preset ? { key: preset.key, label: preset.label } : ALL_TIME;
 }
-function activityUrl({ merchant, cat, range, sort, q }) {
+function activityUrl({ merchant, cat, range, sort, q, label }) {
   const p = new URLSearchParams();
   if (merchant) p.set('merchant', merchant);
   if (cat) p.set('cat', cat);
+  if (label && !merchant) p.set('label', label);
   const m = range.from?.slice(0, 7);
   // a range covering one whole calendar month is written as that month
   if (range.key === 'month' || (range.key === 'custom' && range.from === `${m}-01` && (range.to === monthEnd(m) || range.to === `${m}-31`))) p.set('month', m);
@@ -1250,11 +1252,15 @@ async function renderActivity(params) {
   state.q = params.get('q') || '';
   const merchant = params.get('merchant');
   renderNav('activity');
-  const { categories, buckets, groups } = await api('/api/budgets');
+  const [{ categories, buckets, groups }, labels] = await Promise.all([api('/api/budgets'), api('/api/labels')]);
+  // a trip or event label (a deleted one's id in an old link is ignored)
+  const lab = merchant ? null : labels.find((l) => String(l.id) === params.get('label')) || null;
+  state.label = lab ? String(lab.id) : '';
   const all = [...categories, 'Income', 'Transfer'];
   const sortLabel = SORTS.find((s) => s.key === state.sort)?.label || 'Most recent';
   const dateSet = state.range.key !== 'all';
-  const activeCount = (state.cat ? 1 : 0) + (dateSet ? 1 : 0) + (state.sort !== 'recent' ? 1 : 0);
+  const activeCount = (state.cat ? 1 : 0) + (dateSet ? 1 : 0) + (state.sort !== 'recent' ? 1 : 0) + (lab ? 1 : 0);
+  const labelText = lab ? lab.name : 'All labels';
   // The category filter can be one category, a whole budget ("bucket:Living") or a group ("group:Food")
   const [kind, name] = state.cat.includes(':') ? state.cat.split(':') : ['cat', state.cat];
   const set = kind === 'bucket' ? buckets.find((b) => b.key === name) : kind === 'group' ? groups.find((g) => g.key === name) : null;
@@ -1269,6 +1275,7 @@ async function renderActivity(params) {
       ${merchant || !activeCount ? '' : `<div class="active-chips">
         ${state.cat ? `<span class="achip"><button type="button" data-open="catbtn">${catLead}${esc(catLabel)}</button><button type="button" class="x" data-clear="cat" aria-label="Clear ${esc(catLabel)}">×</button></span>` : ''}
         ${dateSet ? `<span class="achip"><button type="button" data-open="datebtn">${icon('calendar')}${esc(state.range.label)}</button><button type="button" class="x" data-clear="date" aria-label="Clear dates">×</button></span>` : ''}
+        ${lab ? `<span class="achip"><button type="button" data-open="labelbtn">${icon('tag')}${esc(lab.name)}</button><button type="button" class="x" data-clear="label" aria-label="Clear ${esc(lab.name)}">×</button></span>` : ''}
         ${state.sort !== 'recent' ? `<span class="achip"><button type="button" data-open="sortbtn">${icon('sort')}${esc(sortLabel)}</button><button type="button" class="x" data-clear="sort" aria-label="Back to most recent">×</button></span>` : ''}
       </div>`}
       <div class="filter-row">
@@ -1276,10 +1283,13 @@ async function renderActivity(params) {
           ${catLead}<span class="ellipsis">${esc(catLabel)}</span>${icon('chevron', 'chev')}</button>`}
         <button type="button" class="filter-btn ${dateSet ? 'is-set' : ''}" id="datebtn" aria-haspopup="listbox" aria-expanded="false" aria-label="Dates: ${esc(state.range.label)}">
           ${icon('calendar', 'lead')}<span class="ellipsis">${esc(state.range.label)}</span>${icon('chevron', 'chev')}</button>
+        ${merchant ? '' : `<button type="button" class="filter-btn ${lab ? 'is-set' : ''}" id="labelbtn" aria-haspopup="listbox" aria-expanded="false" aria-label="Label: ${esc(labelText)}">
+          ${icon('tag', 'lead')}<span class="ellipsis">${esc(labelText)}</span>${icon('chevron', 'chev')}</button>`}
         <button type="button" class="filter-btn ${state.sort !== 'recent' ? 'is-set' : ''}" id="sortbtn" aria-haspopup="listbox" aria-expanded="false" aria-label="Sort: ${esc(sortLabel)}">
           ${icon('sort', 'lead')}<span class="ellipsis">${esc(sortLabel)}</span>${icon('chevron', 'chev')}</button>
       </div>
     </div>
+    ${lab ? '<section class="card card-pad label-sum fade-in" id="labelsum" aria-live="polite"></section>' : ''}
     <section class="card act-sum tint-accent fade-in" id="summary" aria-live="polite"></section>
     <div id="list" class="fade-in"></div><div id="more" style="margin-top:16px"></div>`;
 
@@ -1292,6 +1302,7 @@ async function renderActivity(params) {
     const el = document.getElementById('summary');
     const sum = await api(`/api/transactions/summary?${filterQuery()}`);
     if (seq !== summarySeq || !el.isConnected) return;
+    if (lab) labelSummary(document.getElementById('labelsum'), lab, sum, (r) => { if (r === 'deleted') state.label = ''; rerender(); });
     multiYear = Boolean(sum.first && sum.last && sum.first.slice(0, 4) !== sum.last.slice(0, 4));
     const draw = () => activitySummary(el, sum, {
       showCats: !merchant && (!state.cat || set) && sum.categories.length > 1,
@@ -1320,6 +1331,7 @@ async function renderActivity(params) {
       if (set) qs.set('cats', set.cats.join(','));
       else if (state.cat) qs.set('category', state.cat);
       if (state.q) qs.set('q', state.q);
+      if (lab) qs.set('label', lab.id);
     }
     return qs;
   };
@@ -1354,7 +1366,7 @@ async function renderActivity(params) {
   };
 
   // A filter change is a new page in history
-  const currentUrl = () => activityUrl({ merchant, cat: state.cat, range: state.range, sort: state.sort, q: state.q });
+  const currentUrl = () => activityUrl({ merchant, cat: state.cat, range: state.range, sort: state.sort, q: state.q, label: state.label });
   const rerender = () => {
     const next = currentUrl();
     if (next !== location.pathname + location.search) history.pushState(null, '', next);
@@ -1372,6 +1384,19 @@ async function renderActivity(params) {
         ...categories.map((c) => ({ value: c, label: c, lead: dot(c) })), 'sep',
         { value: 'Income', label: 'Income', lead: dot('Income') }, { value: 'Transfer', label: 'Transfer', lead: dot('Transfer') }],
       onPick: (v) => { state.cat = v; rerender(); },
+    });
+    // Labels: pick one to see its transactions and total; make, change or delete them from here too
+    document.getElementById('labelbtn').onclick = (e) => openMenu(e.currentTarget, {
+      title: 'Filter by label', selected: state.label,
+      options: [{ value: '', label: 'All labels', lead: icon('tag', 'lead') },
+        ...(labels.length ? ['sep', ...labels.map((l) => ({ value: String(l.id), label: `${l.name} · ${labelRange(l)}` }))] : []), 'sep',
+        { value: 'new', label: 'New label…', lead: icon('plus', 'lead') },
+        ...(labels.length ? [{ value: 'manage', label: 'Manage labels…', lead: icon('settings', 'lead') }] : [])],
+      onPick: (v) => {
+        if (v === 'new') return editLabel(null, (r) => { if (r?.id) state.label = String(r.id); rerender(); });
+        if (v === 'manage') return openLabels(labels, () => route());
+        state.label = v; rerender();
+      },
     });
     let timer;
     document.getElementById('q').oninput = (e) => { clearTimeout(timer); timer = setTimeout(() => {
@@ -1411,11 +1436,12 @@ async function renderActivity(params) {
       <div class="more-list">
         ${row('catbtn', icon('filter'), 'Category', catLabel, Boolean(state.cat))}
         ${row('datebtn', icon('calendar'), 'Dates', state.range.label, dateSet)}
+        ${row('labelbtn', icon('tag'), 'Label', labelText, Boolean(lab))}
         ${row('sortbtn', icon('sort'), 'Sort', sortLabel, state.sort !== 'recent')}
       </div>`);
     s.querySelectorAll('[data-go]').forEach((b) => (b.onclick = () => { closeSheet(true); open(b.dataset.go); }));
     s.querySelector('#clearall')?.addEventListener('click', () => {
-      closeSheet(true); state.cat = ''; state.range = { key: 'all', label: 'All time' }; state.sort = 'recent'; rerender();
+      closeSheet(true); state.cat = ''; state.label = ''; state.range = { key: 'all', label: 'All time' }; state.sort = 'recent'; rerender();
     });
   });
   $app.querySelectorAll('[data-open]').forEach((b) => (b.onclick = () => open(b.dataset.open)));
@@ -1423,6 +1449,7 @@ async function renderActivity(params) {
     if (b.dataset.clear === 'cat') state.cat = '';
     if (b.dataset.clear === 'date') state.range = { key: 'all', label: 'All time' };
     if (b.dataset.clear === 'sort') state.sort = 'recent';
+    if (b.dataset.clear === 'label') state.label = '';
     rerender();
   }));
   await load(true);
@@ -1546,6 +1573,77 @@ function activitySummary(el, sum, { showCats, onRange, onCat }) {
   });
   svg.addEventListener('pointerleave', () => { tip.hidden = true; el.querySelectorAll('.sbar.on').forEach((x) => x.classList.remove('on')); });
   el.querySelectorAll('[data-cat]').forEach((b) => (b.onclick = () => onCat(b.dataset.cat)));
+}
+
+// ---- Trip and event labels ----
+// A label ("Denver trip", Mar 3 – 9) tags the spending in its dates on its own (not transfers, income or
+// regular bills); you take it off what doesn't belong, or add it to anything, from a transaction's sheet.
+const labelRange = (l) => (!l.end_date ? `Since ${shortDay(l.start_date)}`
+  : l.end_date === l.start_date ? shortDay(l.start_date) : `${shortDay(l.start_date)} – ${shortDay(l.end_date)}`);
+
+/** Activity filtered to a label: its name and dates, and the net total of what's in view (refunds netted). */
+function labelSummary(el, lab, sum, onChange) {
+  if (!el) return;
+  el.innerHTML = `
+    <div class="ls-head"><div class="grow"><div class="small sec">${icon('tag')} Label</div>
+      <div class="ls-name ellipsis">${esc(lab.name)}</div>
+      <div class="meta">${esc(labelRange(lab))}${lab.exclude ? ' · Kept out of budgets' : ''}</div></div>
+      <button type="button" class="btn quiet" id="editlabel">Edit</button></div>
+    <div class="as-figs" style="margin-top:12px">
+      <div><div class="small sec">Total</div><div class="as-fig num ${sum.net < 0 ? 'pos' : ''}">${fmt(sum.net)}</div></div>
+      <div><div class="small sec">Transactions</div><div class="as-fig2 num">${sum.count}</div></div>
+    </div>
+    <div class="meta" style="margin-top:8px">${sum.count ? 'Something here that isn’t part of it? Open it and take the label off.' : 'Nothing tagged yet. Spending in these dates joins on its own.'}</div>`;
+  el.querySelector('#editlabel').onclick = () => editLabel(lab, onChange);
+}
+
+/** Every label, to open one and change it, or make a new one */
+function openLabels(labels, onChange) {
+  const s = openSheet(`
+    <div class="sheet-head"><div class="grow"><div class="title">Labels</div>
+      <div class="meta">Trips and events: spending in their dates is tagged on its own</div></div>
+      <button type="button" class="btn quiet" id="newlabel">${icon('plus')}New</button></div>
+    ${labels.length ? `<div class="label-list">${labels.map(labelRow).join('')}</div>` : '<div class="meta" style="margin:16px 0">No labels yet</div>'}`);
+  s.querySelector('#newlabel').onclick = () => editLabel(null, onChange);
+  s.querySelectorAll('[data-label]').forEach((b) => (b.onclick = () => editLabel(labels.find((l) => String(l.id) === b.dataset.label), onChange)));
+}
+const labelRow = (l) => `<button type="button" class="row" data-label="${l.id}">${icon('tag', 'lead')}
+  <span class="grow"><span class="ellipsis" style="display:block">${esc(l.name)}</span>
+    <span class="meta">${esc(labelRange(l))} · ${l.n} transaction${l.n === 1 ? '' : 's'}${l.exclude ? ' · kept out of budgets' : ''}</span></span>
+  <span class="num">${fmt(l.total)}</span>${icon('right', 'chev')}</button>`;
+
+/** Make a label (l null) or change or delete one. onChange gets the saved label, or 'deleted'. */
+function editLabel(l, onChange) {
+  const s = openSheet(`
+    <div class="sheet-head"><div class="grow"><div class="title">${l ? 'Edit label' : 'New label'}</div>
+      <div class="meta">Spending in these dates is tagged on its own, except transfers and regular bills</div></div></div>
+    <div class="sheet-label">Name</div>
+    <input id="lname" maxlength="40" placeholder="Denver trip" value="${esc(l?.name || '')}" autocomplete="off">
+    <div class="label-dates">
+      <label><span class="sheet-label">Starts</span><input type="date" id="lstart" value="${esc(l?.start_date || todayStr())}"></label>
+      <label><span class="sheet-label">Ends</span><input type="date" id="lend" value="${esc(l ? l.end_date || '' : '')}"></label>
+    </div>
+    <div class="meta" style="margin-top:8px">Leave the end empty while it's still going</div>
+    <label class="check-row"><span class="grow">Keep out of budgets<span class="meta" style="display:block">Its spending leaves budgets, the Overview and averages, but stays in Activity</span></span>
+      <span class="switch"><input type="checkbox" id="lexclude" ${l?.exclude ? 'checked' : ''}><span></span></span></label>
+    <div style="display:flex;gap:8px">${l ? '<button class="btn danger" id="ldelete">Delete</button>' : ''}
+      <button class="btn secondary" id="lcancel" style="flex:1">Cancel</button><button class="btn" id="lsave" style="flex:2">Save</button></div>`);
+  s.querySelector('#lname').focus({ preventScroll: true });
+  s.querySelector('#lcancel').onclick = closeSheet;
+  s.querySelector('#lsave').onclick = async () => {
+    const body = {
+      name: s.querySelector('#lname').value, start_date: s.querySelector('#lstart').value,
+      end_date: s.querySelector('#lend').value || null, exclude: s.querySelector('#lexclude').checked,
+    };
+    try {
+      const r = await api(l ? `/api/labels/${l.id}` : '/api/labels', { method: l ? 'PATCH' : 'POST', body });
+      closeSheet(); toast(`Saved · ${r.n} transaction${r.n === 1 ? '' : 's'}`); onChange(r);
+    } catch (e) { toast(e.message); }
+  };
+  s.querySelector('#ldelete')?.addEventListener('click', async () => {
+    if (!confirm(`Delete ${l.name}? Its ${l.n} transaction${l.n === 1 ? '' : 's'} lose the label.`)) return;
+    try { await api(`/api/labels/${l.id}`, { method: 'DELETE' }); closeSheet(); toast('Label deleted'); onChange('deleted'); } catch (e) { toast(e.message); }
+  });
 }
 
 /**
@@ -1751,6 +1849,7 @@ function editTx(t, cats, done) {
     <div class="sheet-label">Counts in</div>
     <div class="seg-mini count-in" role="group" aria-label="Month it counts in">${countMonths.map((m) => `<button type="button" data-m="${m}" aria-pressed="${m === countIn}">${esc(monthName(m, { month: 'short' }))}</button>`).join('')}</div>
     <div class="meta" style="margin:8px 0 16px">For a payment that belongs to another month, like a roommate's share of next month's rent</div>`}
+    ${'label_id' in t && !t.payback_of ? '<div id="tx-labels"></div>' : ''}
     ${t.merchant ? `<div class="sheet-label" style="margin-top:0">Icon for ${esc(name)}</div>
       <div class="swatches" role="group" aria-label="Icon">
         ${t.has_logo ? `<button type="button" class="swatch auto" data-icon="logo">Logo</button>` : ''}
@@ -1788,6 +1887,24 @@ function editTx(t, cats, done) {
   }));
   if (urlInput) urlInput.oninput = preview;
   if (t.merchant) preview();
+  // Label: one at most. Labels whose dates include this transaction come first
+  const startLabel = t.label_id ?? null;
+  let labelChoice = startLabel;
+  if ('label_id' in t) api('/api/labels').then((labels) => {
+    const box = s.querySelector('#tx-labels');
+    if (!box?.isConnected || (!labels.length && startLabel == null)) return;
+    const inRange = (l) => l.start_date <= t.date && (!l.end_date || t.date <= l.end_date);
+    const sorted = [...labels].sort((a, b) => inRange(b) - inRange(a));
+    box.innerHTML = `<div class="sheet-label" style="margin-top:0">Label</div>
+      <div class="label-picks" role="group" aria-label="Label">
+        <button type="button" data-l="" aria-pressed="${startLabel == null}">None</button>
+        ${sorted.map((l) => `<button type="button" data-l="${l.id}" aria-pressed="${l.id === startLabel}">${icon('tag')}${esc(l.name)}</button>`).join('')}</div>
+      <div style="height:16px"></div>`;
+    box.querySelectorAll('[data-l]').forEach((b) => (b.onclick = () => {
+      labelChoice = b.dataset.l ? Number(b.dataset.l) : null;
+      box.querySelectorAll('[data-l]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    }));
+  }).catch(() => {});
   s.querySelector('#cancel').onclick = closeSheet;
   // Paid back: a Zelle picks the charge it pays back; a charge lists the Zelles paying it back
   const unlink = async (id) => {
@@ -1821,6 +1938,10 @@ function editTx(t, cats, done) {
       // only what changed: re-saving the same category would mark it as picked by you
       if (chosen !== t.category || (always && countIn === startCountIn)) Object.assign(body, { category: chosen, applyToMerchant: always });
       if (countIn !== startCountIn) body.countIn = countIn;
+      // taking a label off means that label never tags this one on its own again
+      if (labelChoice !== startLabel) {
+        await api(`/api/transactions/${encodeURIComponent(t.id)}/label`, labelChoice == null ? { method: 'DELETE' } : { method: 'PUT', body: { label_id: labelChoice } });
+      }
       const r = Object.keys(body).length ? await api(`/api/transactions/${encodeURIComponent(t.id)}`, { method: 'PATCH', body }) : { updated: 1 };
       closeSheet(); toast(r.updated > 1 ? `Updated ${r.updated} transactions` : 'Saved'); done();
     } catch (e) { toast(e.message); }
@@ -2565,7 +2686,7 @@ function openInvMonth(m) {
 
 async function renderSettings() {
   renderNav('settings');
-  const [{ settings, email, plaidEnv }, rules] = await Promise.all([api('/api/settings'), api('/api/rules')]);
+  const [{ settings, email, plaidEnv }, rules, labels] = await Promise.all([api('/api/settings'), api('/api/rules'), api('/api/labels')]);
   const toggle = (key, label, sub) => `<label><span class="grow">${label}<span class="meta" style="display:block">${sub}</span></span>
     <span class="switch"><input type="checkbox" data-set="${key}" ${settings[key] === '1' ? 'checked' : ''}><span></span></span></label>`;
 
@@ -2583,6 +2704,11 @@ async function renderSettings() {
         <button class="btn quiet" id="test-email">Send test</button></div>
     </div></section>
     <div style="margin-top:12px"><button class="btn secondary" id="weekly-now">Send this week's summary now</button></div>
+
+    <div class="section-title">Trip and event labels</div>
+    <section class="card"><div class="rows">${labels.map(labelRow).join('')}
+      <button class="row" id="newlabel">${icon('plus', 'lead')}<span class="grow">New label</span><span class="meta">Tags spending in its dates</span></button>
+    </div></section>
 
     <div class="section-title">Category rules</div>
     <section class="card">${rules.length ? `<div class="rows">${rules.map((r) => `
@@ -2604,6 +2730,8 @@ async function renderSettings() {
   $app.querySelectorAll('[data-set]').forEach((i) => (i.onchange = async () => {
     await api('/api/settings', { method: 'PUT', body: { [i.dataset.set]: i.checked ? '1' : '0' } }); toast('Saved');
   }));
+  document.getElementById('newlabel').onclick = () => editLabel(null, () => renderSettings());
+  $app.querySelectorAll('[data-label]').forEach((b) => (b.onclick = () => editLabel(labels.find((l) => String(l.id) === b.dataset.label), () => renderSettings())));
   $app.querySelectorAll('[data-rule]').forEach((b) => (b.onclick = async () => { await api(`/api/rules/${b.dataset.rule}`, { method: 'DELETE' }); renderSettings(); }));
   $app.querySelectorAll('[data-cat-color]').forEach((b) => (b.onclick = () => {
     const c = b.dataset.catColor;
