@@ -335,6 +335,25 @@ aside#side { display: none; }
 .tx-meta .tag.link { flex: none; margin-left: 0; color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
 /* A Zelle's sheet: the charge it pays back, with Change and Unlink */
 .payback-row { display: flex; align-items: center; gap: 8px; }
+/* A split charge's sheet: the piece you tapped is marked */
+.split-pieces .row.on { background: var(--raised); }
+/* The split editor: each piece is a category, an amount with $ / %, and a remove button; the rest line under them */
+.split-piece + .split-piece { margin-top: 8px; }
+.split-line { display: flex; align-items: center; gap: 6px; }
+.split-cat { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 10px; border-radius: 10px; background: var(--raised); color: var(--ink); text-align: left; }
+.split-cat .ellipsis { flex: 1; min-width: 0; }
+.split-cat .i { width: 16px; height: 16px; flex: none; color: var(--ink-3); transition: transform 150ms var(--ease); }
+.split-cat[aria-expanded="true"] .i { transform: rotate(180deg); }
+.split-line input { flex: none; width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
+.split-line .seg-mini button { min-width: 28px; padding: 0 8px; }
+.split-line .icon-btn { flex: none; width: 36px; }
+.split-hint { text-align: right; margin: 2px 82px 0 0; font-size: 12px; }
+.split-hint:empty { display: none; }
+.split-grid { margin-top: 8px; }
+.split-rest { display: flex; align-items: center; gap: 8px; min-height: 44px; margin-top: 12px; padding: 0 12px; border-radius: 10px; border: 1px dashed var(--line-2); }
+.split-rest .grow { flex: 1; min-width: 0; }
+.split-why { min-height: 20px; margin-top: 8px; color: var(--neg); }
+@media (min-width: 900px) { .split-cat, .split-line input { height: 36px; } }
 
 /* ---------- trip and event labels ---------- */
 .chip-label { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px 0 6px; border-radius: 6px; min-width: 0; max-width: 40%; color: var(--accent-text); background: var(--accent-wash); font-weight: 500; }

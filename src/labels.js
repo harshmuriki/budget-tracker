@@ -1,7 +1,8 @@
 // Trip and event labels ("Denver trip", Mar 3-9). A label tags the spending in its dates on its own; you check
 // the list and take it off anything that doesn't belong, or add it to something by hand. One label per transaction.
-import { all, first, nowIso, NOT_REFUNDED } from './db.js';
+import { all, first, nowIso, NOT_REFUNDED, NOT_SPLIT } from './db.js';
 import { recurring } from './insights.js';
+import { followSplits } from './split.js';
 
 const OPEN_END = '9999-12-31'; // a label with no end date runs on until you give it one
 // a real calendar day (not 2026-02-30)
@@ -12,10 +13,11 @@ const isDate = (s) => {
 };
 const bad = (msg) => Object.assign(new Error(msg), { status: 400 });
 
-// A Zelle linked to the charge it pays back (payback_of) carries that charge's label, so the label's total and
-// "Keep out of budgets" treat the pair as one. Run after anything that changes a charge's label or a link.
-export const followLabels = (db) => db.prepare(`UPDATE transactions AS z SET label_id = c.label_id, label_manual = 0
-  FROM transactions c WHERE z.payback_of IS NOT NULL AND c.id = z.payback_of AND z.label_id IS NOT c.label_id`);
+// The pieces of a split charge carry the charge's label (followSplits), and a Zelle linked to the charge (or piece)
+// it pays back (payback_of) carries that one's label, so the label's total and "Keep out of budgets" treat them
+// as one. Statements to run after anything that changes a charge's label or a link.
+export const followLabels = (db) => [followSplits(db), db.prepare(`UPDATE transactions AS z SET label_id = c.label_id, label_manual = 0
+  FROM transactions c WHERE z.payback_of IS NOT NULL AND c.id = z.payback_of AND z.label_id IS NOT c.label_id`)];
 
 // Merchants that charge you on a schedule (rent, Netflix, the phone bill), from the Recurring page's detection
 // (Plaid's streams plus our own): a trip doesn't change them, so labels never take them on their own
@@ -43,6 +45,7 @@ export async function tagLabels(env, labels, { from, to } = {}) {
       `SELECT t.id, t.merchant FROM transactions t JOIN accounts a ON a.account_id = t.account_id
        WHERE t.date >= ? AND t.date <= ? AND t.label_id IS NULL AND a.hidden = 0 AND a.type IN ('credit','depository')
          AND t.category NOT IN ('Income','Transfer') AND t.paid_for IS NULL AND t.funds IS NULL AND t.payback_of IS NULL
+         AND t.split_of IS NULL -- a split charge is tagged as one; its pieces follow it
          AND NOT (t.amount < 0 AND a.type = 'depository') -- money people send you (a roommate's rent) isn't trip spending
          AND NOT EXISTS (SELECT 1 FROM label_removed r WHERE r.label_id = ? AND r.tx_id = t.id)`, lo, hi, l.id);
     const ids = rows.filter((r) => !regular.has((r.merchant || '').toLowerCase().trim())).map((r) => r.id);
@@ -52,7 +55,7 @@ export async function tagLabels(env, labels, { from, to } = {}) {
         WHERE label_id IS NULL AND id IN (${part.map(() => '?').join(',')})`).bind(l.id, ...part));
     }
   }
-  stmts.push(followLabels(db));
+  stmts.push(...followLabels(db));
   for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
 }
 
@@ -66,7 +69,7 @@ export async function tagNewRows(env, dates) {
   if (!ds.length) return;
   const db = env.DB;
   await db.prepare(`UPDATE transactions SET label_id = NULL
-    WHERE label_id IS NOT NULL AND label_manual = 0 AND category IN ('Income','Transfer')`).run();
+    WHERE label_id IS NOT NULL AND label_manual = 0 AND category IN ('Income','Transfer') AND split_of IS NULL`).run();
   const labels = await all(db, 'SELECT id, start_date, end_date FROM labels WHERE start_date <= ? AND COALESCE(end_date, ?) >= ?',
     ds[ds.length - 1], OPEN_END, ds[0]);
   await tagLabels(env, labels, { from: ds[0], to: ds[ds.length - 1] });
@@ -76,7 +79,7 @@ export async function tagNewRows(env, dates) {
 export function listLabels(db) {
   return all(db, `SELECT l.id, l.name, l.start_date, l.end_date, l.exclude,
       (SELECT COUNT(*) FROM transactions t JOIN accounts a ON a.account_id = t.account_id
-        WHERE t.label_id = l.id AND a.hidden = 0 AND t.paid_for IS NULL AND t.refund_of IS NULL) AS n,
+        WHERE t.label_id = l.id AND a.hidden = 0 AND t.paid_for IS NULL AND t.refund_of IS NULL AND ${NOT_SPLIT}) AS n,
       (SELECT ROUND(COALESCE(SUM(t.amount), 0), 2) FROM transactions t JOIN accounts a ON a.account_id = t.account_id
         WHERE t.label_id = l.id AND a.hidden = 0 AND t.paid_for IS NULL AND ${NOT_REFUNDED}) AS total
     FROM labels l ORDER BY l.start_date DESC, l.id DESC`);
@@ -108,7 +111,7 @@ export async function saveLabel(env, id, body) {
       db.prepare('UPDATE labels SET name = ?, start_date = ?, end_date = ?, exclude = ? WHERE id = ?').bind(name, start, end, exclude, id),
       db.prepare(`UPDATE transactions SET label_id = NULL WHERE label_id = ? AND label_manual = 0 AND (date < ? OR date > ?)`)
         .bind(id, start, end || OPEN_END),
-      followLabels(db),
+      ...followLabels(db),
     ]);
   } else {
     const r = await db.prepare('INSERT INTO labels (name, start_date, end_date, exclude, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -130,9 +133,12 @@ export async function deleteLabel(db, id) {
 
 /**
  * Put a label on a transaction by hand (labelId), or take its label off (null). A label you take off, or
- * replace with another, never tags that transaction on its own again.
+ * replace with another, never tags that transaction on its own again. On a piece of a split charge it's the
+ * whole charge's label: it goes on (or comes off) the charge and every piece.
  */
 export async function setTxLabel(db, txId, labelId) {
+  const piece = await first(db, 'SELECT split_of FROM transactions WHERE id = ?', txId);
+  if (piece?.split_of) txId = piece.split_of;
   const tx = await first(db, 'SELECT id, label_id, payback_of FROM transactions WHERE id = ?', txId);
   if (!tx) throw Object.assign(new Error('Not found'), { status: 404 });
   if (tx.payback_of) throw bad('This payment takes the label of the charge it pays back');
@@ -142,6 +148,6 @@ export async function setTxLabel(db, txId, labelId) {
   if (tx.label_id != null) stmts.push(db.prepare('INSERT OR IGNORE INTO label_removed (label_id, tx_id) VALUES (?, ?)').bind(tx.label_id, txId));
   if (labelId != null) stmts.push(db.prepare('DELETE FROM label_removed WHERE label_id = ? AND tx_id = ?').bind(labelId, txId));
   stmts.push(db.prepare('UPDATE transactions SET label_id = ?, label_manual = ? WHERE id = ?').bind(labelId, labelId != null ? 1 : 0, txId));
-  stmts.push(followLabels(db));
+  stmts.push(...followLabels(db));
   await db.batch(stmts);
 }

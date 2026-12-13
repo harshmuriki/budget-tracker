@@ -60,7 +60,7 @@ export async function rankCards(env, purchase) {
   const history = [];
   for (const w of words) {
     const rows = await all(env.DB, `SELECT merchant, category, COUNT(*) AS n FROM transactions
-      WHERE merchant LIKE ? AND category NOT IN ('Income', 'Transfer') GROUP BY merchant, category ORDER BY n DESC LIMIT 3`, `%${w}%`);
+      WHERE merchant LIKE ? AND category NOT IN ('Income', 'Transfer') AND is_split IS NOT 1 GROUP BY merchant, category ORDER BY n DESC LIMIT 3`, `%${w}%`);
     history.push(...rows);
   }
   const hint = history.length

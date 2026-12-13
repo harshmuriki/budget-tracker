@@ -3,6 +3,7 @@ import { categorize, countsInFromMemo } from './categories.js';
 import { all, first, batchChunks, nowIso } from './db.js';
 import { cleanName, wireName } from './names.js';
 import { tagNewRows, followLabels } from './labels.js';
+import { rescaleSplits, followSplits } from './split.js';
 
 async function saveAccounts(env, itemId, accounts) {
   const db = env.DB;
@@ -180,8 +181,20 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
       stmts.push(db.prepare('INSERT OR IGNORE INTO label_removed (label_id, tx_id) SELECT label_id, ?2 FROM label_removed WHERE tx_id=?1')
         .bind(t.pending_transaction_id, t.transaction_id));
     }
+    // ...and its split into categories: the pieces (and Zelles linked to one) move to the posted charge
+    // (a different posted amount, a tip, is rescaled by rescaleSplits in pairTransactions)
+    for (const t of added) {
+      if (!t.pending_transaction_id) continue;
+      stmts.push(db.prepare(`UPDATE transactions SET payback_of = ?2 || substr(payback_of, length(?1) + 1)
+        WHERE payback_of IS NOT NULL AND substr(payback_of, 1, length(?1) + 2) = ?1 || '~s'`).bind(t.pending_transaction_id, t.transaction_id));
+      stmts.push(db.prepare('UPDATE transactions SET id = ?2 || substr(id, length(?1) + 1), split_of = ?2 WHERE split_of = ?1')
+        .bind(t.pending_transaction_id, t.transaction_id));
+      stmts.push(db.prepare('UPDATE transactions SET is_split = 1 WHERE id = ?2 AND EXISTS (SELECT 1 FROM transactions WHERE split_of = ?2)')
+        .bind(t.pending_transaction_id, t.transaction_id));
+    }
     for (const r of removed) {
       stmts.push(db.prepare('DELETE FROM transactions WHERE id=?').bind(r.transaction_id));
+      stmts.push(db.prepare('DELETE FROM transactions WHERE split_of=?').bind(r.transaction_id)); // its pieces, if split
       stmts.push(db.prepare('DELETE FROM label_removed WHERE tx_id=?').bind(r.transaction_id));
     }
     stmts.push(db.prepare(`UPDATE items SET cursor=?, ${OK_STATUS}, last_sync=? WHERE item_id=?`).bind(cursor, EXPIRING, EXPIRING, stamp, item.item_id));
@@ -208,6 +221,8 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
  * A pair: same account, opposite amounts to the cent, at most a day apart, and the money-in side says "payment".
  */
 export async function pairTransactions(db) {
+  // a split charge whose amount changed gets its pieces redone (pieces never pair: only whole charges do)
+  await rescaleSplits(db);
   // D1 bills every row a query reads. Each lookup below stays inside one account's date window
   // (indexes tx_account_date, tx_date) and checks claimed links by index, so a run reads a few
   // thousand rows instead of scanning the whole table once per transaction.
@@ -216,10 +231,10 @@ export async function pairTransactions(db) {
         SELECT c.id FROM transactions c
         WHERE c.account_id = pay.account_id AND c.date BETWEEN date(pay.date, '-1 day') AND date(pay.date, '+1 day')
           AND c.id <> pay.id AND c.pending = 0 AND c.amount > 0 AND ROUND(c.amount, 2) = -ROUND(pay.amount, 2)
-          AND c.category NOT IN ('Transfer', 'Income')
+          AND c.category NOT IN ('Transfer', 'Income') AND c.split_of IS NULL
           AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.paid_for = c.id)
         ORDER BY c.date, c.id LIMIT 1)
-      WHERE pay.amount < 0 AND pay.pending = 0 AND pay.paid_for IS NULL
+      WHERE pay.amount < 0 AND pay.pending = 0 AND pay.paid_for IS NULL AND pay.split_of IS NULL
         AND (LOWER(pay.name) LIKE '%payment%' OR LOWER(COALESCE(pay.merchant, '')) LIKE '%payment%')`),
     // the charge went away (Plaid removed it): show the payment again
     db.prepare('UPDATE transactions SET paid_for = NULL WHERE paid_for IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transactions c WHERE c.id = transactions.paid_for)'),
@@ -233,10 +248,10 @@ export async function pairTransactions(db) {
         SELECT c.id FROM transactions c JOIN accounts ca ON ca.account_id = c.account_id
         WHERE c.date BETWEEN date(b.date, '-3 day') AND date(b.date, '+3 day')
           AND ca.type = 'credit' AND c.account_id <> b.account_id AND c.pending = 0 AND c.amount < 0
-          AND c.category = 'Transfer' AND c.refund_of IS NULL AND ROUND(c.amount, 2) = -ROUND(b.amount, 2)
+          AND c.category = 'Transfer' AND c.refund_of IS NULL AND ROUND(c.amount, 2) = -ROUND(b.amount, 2) AND c.split_of IS NULL
           AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.funds = c.id)
         ORDER BY c.date, c.id LIMIT 1)
-      WHERE b.amount > 0 AND b.pending = 0 AND b.funds IS NULL
+      WHERE b.amount > 0 AND b.pending = 0 AND b.funds IS NULL AND b.split_of IS NULL
         AND b.account_id IN (SELECT account_id FROM accounts WHERE type = 'depository')`),
     db.prepare(`UPDATE transactions SET funds = NULL WHERE funds IS NOT NULL AND EXISTS (
         SELECT 1 FROM transactions o WHERE o.funds = transactions.funds AND o.rowid < transactions.rowid)`),
@@ -251,12 +266,12 @@ export async function pairTransactions(db) {
         WHERE c.account_id = r.account_id AND c.date BETWEEN date(r.date, '-60 day') AND r.date
           AND c.id <> r.id AND c.pending = 0 AND c.amount > 0 AND ROUND(c.amount, 2) = -ROUND(r.amount, 2)
           AND (LOWER(c.name) = LOWER(r.name) OR LOWER(c.merchant) = LOWER(r.merchant))
-          AND c.category NOT IN ('Transfer', 'Income') AND c.refund_of IS NULL
+          AND c.category NOT IN ('Transfer', 'Income') AND c.refund_of IS NULL AND c.split_of IS NULL
           AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.refund_of = c.id)
           AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.paid_for = c.id)
         ORDER BY c.date DESC, c.id LIMIT 1)
       WHERE r.amount < 0 AND r.pending = 0 AND r.refund_of IS NULL AND r.paid_for IS NULL AND r.payback_of IS NULL
-        AND r.category NOT IN ('Transfer', 'Income')`),
+        AND r.split_of IS NULL AND r.is_split IS NOT 1 AND r.category NOT IN ('Transfer', 'Income')`),
     // two refunds can't share a charge: keep the first link
     db.prepare(`UPDATE transactions SET refund_of = NULL WHERE refund_of IS NOT NULL AND EXISTS (
         SELECT 1 FROM transactions o WHERE o.refund_of = transactions.refund_of AND o.rowid < transactions.rowid)`),
@@ -273,10 +288,12 @@ export async function pairTransactions(db) {
  * Zelles you linked to the charge they pay back (payback_of, set from the Zelle's sheet; never automatic):
  * a Zelle whose charge went away (Plaid removed it) goes back to what it was before linking, and the rest
  * follow their charge's category and budget month. Run after every sync and after you change a charge.
- * Both read only linked Zelles (index tx_payback_of).
+ * Both read only linked Zelles (index tx_payback_of). First the pieces of split charges follow theirs, since
+ * a Zelle can pay back a piece.
  */
 export function paybackStatements(db) {
   return [
+    followSplits(db),
     db.prepare(`UPDATE transactions SET category = COALESCE(json_extract(payback_was, '$.category'), category),
         user_category = COALESCE(json_extract(payback_was, '$.user_category'), 0),
         budget_date = json_extract(payback_was, '$.budget_date'), payback_of = NULL, payback_was = NULL,
@@ -286,7 +303,7 @@ export function paybackStatements(db) {
       FROM transactions c
       WHERE z.payback_of IS NOT NULL AND c.id = z.payback_of
         AND (z.category IS NOT c.category OR z.budget_date IS NOT COALESCE(c.budget_date, c.date))`),
-    followLabels(db),
+    ...followLabels(db),
   ];
 }
 
