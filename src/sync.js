@@ -104,23 +104,32 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
 
     const rules = await all(db, 'SELECT pattern, category FROM rules');
     const firstSync = !item.cursor;
-    let cursor = item.cursor || undefined;
-    let hasMore = true;
-    let pages = 0;
-    const added = [];
-    const modified = [];
-    const removed = [];
-    let accounts = null;
-
-    while (hasMore && pages < maxPages) {
-      const r = await plaid(env, '/transactions/sync', { access_token: item.access_token, cursor, count: 500 });
-      added.push(...r.added);
-      modified.push(...r.modified);
-      removed.push(...r.removed);
-      accounts = r.accounts && r.accounts.length ? r.accounts : accounts;
-      hasMore = r.has_more;
-      cursor = r.next_cursor;
-      pages++;
+    let cursor, hasMore, pages, added, modified, removed, accounts;
+    // If the bank changes data mid-pagination, Plaid wants the whole pass redone from the starting cursor,
+    // so the pages fetched so far are thrown away (nothing is written until the loop ends).
+    for (let attempt = 1; ; attempt++) {
+      cursor = item.cursor || undefined;
+      hasMore = true;
+      pages = 0;
+      added = [];
+      modified = [];
+      removed = [];
+      accounts = null;
+      try {
+        while (hasMore && pages < maxPages) {
+          const r = await plaid(env, '/transactions/sync', { access_token: item.access_token, cursor, count: 500 });
+          added.push(...r.added);
+          modified.push(...r.modified);
+          removed.push(...r.removed);
+          accounts = r.accounts && r.accounts.length ? r.accounts : accounts;
+          hasMore = r.has_more;
+          cursor = r.next_cursor;
+          pages++;
+        }
+        break;
+      } catch (err) {
+        if (err.code !== 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION' || attempt >= 3) throw err;
+      }
     }
 
     if (accounts) await saveAccounts(env, item.item_id, accounts);
