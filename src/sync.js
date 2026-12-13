@@ -159,6 +159,16 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
          WHERE id=?2 AND EXISTS (SELECT 1 FROM transactions WHERE id=?1 AND budget_date IS NOT NULL)`,
       ).bind(t.pending_transaction_id, t.transaction_id));
     }
+    // ...and a Zelle you linked to the charge it pays back stays linked; Zelles linked to a pending charge
+    // move to the posted one
+    for (const t of added) {
+      if (!t.pending_transaction_id) continue;
+      stmts.push(db.prepare(
+        `UPDATE transactions SET payback_of=(SELECT payback_of FROM transactions WHERE id=?1), payback_was=(SELECT payback_was FROM transactions WHERE id=?1)
+         WHERE id=?2 AND EXISTS (SELECT 1 FROM transactions WHERE id=?1 AND payback_of IS NOT NULL)`,
+      ).bind(t.pending_transaction_id, t.transaction_id));
+      stmts.push(db.prepare('UPDATE transactions SET payback_of=?2 WHERE payback_of=?1').bind(t.pending_transaction_id, t.transaction_id));
+    }
     for (const r of removed) stmts.push(db.prepare('DELETE FROM transactions WHERE id=?').bind(r.transaction_id));
     stmts.push(db.prepare(`UPDATE items SET cursor=?, ${OK_STATUS}, last_sync=? WHERE item_id=?`).bind(cursor, EXPIRING, EXPIRING, stamp, item.item_id));
     await batchChunks(db, stmts);
@@ -228,7 +238,7 @@ export async function pairTransactions(db) {
           AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.refund_of = c.id)
           AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.paid_for = c.id)
         ORDER BY c.date DESC, c.id LIMIT 1)
-      WHERE r.amount < 0 AND r.pending = 0 AND r.refund_of IS NULL AND r.paid_for IS NULL
+      WHERE r.amount < 0 AND r.pending = 0 AND r.refund_of IS NULL AND r.paid_for IS NULL AND r.payback_of IS NULL
         AND r.category NOT IN ('Transfer', 'Income')`),
     // two refunds can't share a charge: keep the first link
     db.prepare(`UPDATE transactions SET refund_of = NULL WHERE refund_of IS NOT NULL AND EXISTS (
@@ -238,7 +248,27 @@ export async function pairTransactions(db) {
     db.prepare(`UPDATE transactions SET category = (SELECT c.category FROM transactions c WHERE c.id = transactions.refund_of)
       WHERE refund_of IS NOT NULL AND user_category = 0
         AND category <> (SELECT c.category FROM transactions c WHERE c.id = transactions.refund_of)`),
+    ...paybackStatements(db),
   ]);
+}
+
+/**
+ * Zelles you linked to the charge they pay back (payback_of, set from the Zelle's sheet; never automatic):
+ * a Zelle whose charge went away (Plaid removed it) goes back to what it was before linking, and the rest
+ * follow their charge's category and budget month. Run after every sync and after you change a charge.
+ * Both read only linked Zelles (index tx_payback_of).
+ */
+export function paybackStatements(db) {
+  return [
+    db.prepare(`UPDATE transactions SET category = COALESCE(json_extract(payback_was, '$.category'), category),
+        user_category = COALESCE(json_extract(payback_was, '$.user_category'), 0),
+        budget_date = json_extract(payback_was, '$.budget_date'), payback_of = NULL, payback_was = NULL
+      WHERE payback_of IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transactions c WHERE c.id = transactions.payback_of)`),
+    db.prepare(`UPDATE transactions AS z SET category = c.category, budget_date = COALESCE(c.budget_date, c.date)
+      FROM transactions c
+      WHERE z.payback_of IS NOT NULL AND c.id = z.payback_of
+        AND (z.category IS NOT c.category OR z.budget_date IS NOT COALESCE(c.budget_date, c.date))`),
+  ];
 }
 
 // ---- Extras: Plaid's recurring streams, card liabilities, and investments on a banking connection ----

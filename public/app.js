@@ -778,8 +778,12 @@ function txMeta(t, showDate, withYear) {
   const elsewhere = t.budget_date && t.budget_date.slice(0, 7) !== t.date.slice(0, 7);
   return `<span class="tx-meta">${showDate ? `<span class="tx-date">${esc(shortDay(t.date, withYear))}</span>` : ''}
     <span class="chip-cat" style="--c:${c}">${esc(t.category)}</span>${elsewhere ? `<span class="tx-date">counts in ${esc(monthName(t.budget_date.slice(0, 7), { month: 'short' }))}</span>` : ''}
-    ${t.paid_now ? '<span class="tx-date">paid from bank</span>' : ''}${acctChip(t)}${p2pOf(t)?.memo ? `<span class="tx-memo">“${esc(p2pOf(t).memo)}”</span>` : ''}</span>`;
+    ${t.paid_now ? '<span class="tx-date">paid from bank</span>' : ''}${t.paid_back > 0 ? `<span class="tx-date">${esc(fmt(t.paid_back))} paid back</span>` : ''}${t.payback_hint ? `<span class="tag link">Link to ${esc(nice(t.payback_hint))}?</span>` : ''}${acctChip(t)}${t.payback_of && p2pOf(t) ? `<span class="tx-memo">${esc(nice(p2pOf(t).who))}</span>` : ''}${p2pOf(t)?.memo ? `<span class="tx-memo">“${esc(p2pOf(t).memo)}”</span>` : ''}</span>`;
 }
+
+// Money someone sent you through Zelle, Venmo and the like: it can pay back a charge (src/index.js paybackZelle)
+const P2P_RE = /\bzelle\b|\bvenmo\b|cash app|square cash|paypal|apple cash/i;
+const isZelleIn = (t) => t.amount < 0 && Boolean(t.payback_of || t.category === 'Zelle & Venmo' || p2pOf(t) || P2P_RE.test(`${t.merchant || ''} ${t.name || ''}`));
 
 // Who a Zelle payment was from or to, and its note, from the bank's description:
 //   ZELLE FROM JANE DOE ON 11/16 REF # WFCT22WQ6DT9 ELECTRICITY   (Wells Fargo, Bank of America, Chase)
@@ -801,7 +805,7 @@ const acctChip = (t) => (t.account ? `<span class="chip-acct"><span class="mini-
 
 function txRow(t, { showDate = false, withYear } = {}) {
   return `<button class="row" data-id="${esc(t.id)}">${tile(t)}
-    <span class="grow"><span class="title ellipsis" style="display:block">${esc(p2pOf(t) ? `Zelle ${p2pOf(t).dir} ${nice(p2pOf(t).who)}` : nice(t.merchant || t.name))}${t.pending ? '<span class="tag">pending</span>' : ''}${t.refunded_on ? '<span class="tag">refunded</span>' : ''}</span>
+    <span class="grow"><span class="title ellipsis" style="display:block">${esc(t.payback_of ? `Paid back ${nice(t.payback_merchant || 'a charge')}` : p2pOf(t) ? `Zelle ${p2pOf(t).dir} ${nice(p2pOf(t).who)}` : nice(t.merchant || t.name))}${t.pending ? '<span class="tag">pending</span>' : ''}${t.refunded_on ? '<span class="tag">refunded</span>' : ''}</span>
       ${txMeta(t, showDate, withYear)}</span>
     <span class="amount ${t.amount < 0 ? 'in' : ''}${t.refunded_on ? ' refunded' : ''}">${txAmt(t.amount)}</span></button>`;
 }
@@ -1733,13 +1737,20 @@ function editTx(t, cats, done) {
       <div class="meta">${esc(dayLabel(t.date, true))} · ${esc(t.account)} ····${esc(t.mask)}${t.pending ? ' · pending' : ''}${t.paid_now ? ' · paid from your bank right away' : ''}${t.refunded_on ? ` · refunded ${esc(dayLabel(t.refunded_on, true))}` : ''}</div></div>
       <div class="amount ${t.amount < 0 ? 'in' : ''}" style="font-size:17px">${txAmt(t.amount)}</div></div>
     ${t.name && t.name !== t.merchant ? `<div class="meta" style="margin-top:8px">${esc(t.name)}</div>` : ''}
+    ${isZelleIn(t) ? `<div class="sheet-label">Pays back</div>${t.payback_of
+    ? `<div class="payback-row"><span class="grow ellipsis">${esc(nice(t.payback_merchant || 'A charge'))}</span>
+        <button type="button" class="btn secondary" id="pb-pick">Change</button><button type="button" class="btn danger" id="pb-unlink">Unlink</button></div>`
+    : `<button type="button" class="btn secondary full" id="pb-pick">Pays back…</button>
+        ${t.payback_hint ? `<div class="meta" style="margin-top:8px">Last time this person's Zelle paid back ${esc(nice(t.payback_hint))}</div>` : ''}`}` : ''}
+    ${t.paid_back > 0 ? `<div class="sheet-label">Paid back ${esc(fmt(t.paid_back))} of ${esc(fmt(t.amount))}</div><div class="rows sheet-rows" id="paybacks"><div class="meta">Loading…</div></div>` : ''}
+    ${t.payback_of ? `<div class="meta" style="margin:8px 0 16px">Its category and the month it counts in follow the charge, so the charge counts net of it. Unlink it to change them.</div>` : `
     <div class="sheet-label">Category</div>
     <div class="cat-grid">${cats.map((c) => `<button type="button" data-c="${esc(c)}" class="${c === t.category ? 'on' : ''}">${dot(c)}<span class="ellipsis">${esc(c)}</span></button>`).join('')}</div>
     <label class="check-row"><span class="grow">Use for every ${p2p ? 'payment through' : 'purchase from'} ${esc(name)}</span>
       <span class="switch"><input type="checkbox" id="always" ${t.merchant && !p2p ? 'checked' : ''}><span></span></span></label>
     <div class="sheet-label">Counts in</div>
     <div class="seg-mini count-in" role="group" aria-label="Month it counts in">${countMonths.map((m) => `<button type="button" data-m="${m}" aria-pressed="${m === countIn}">${esc(monthName(m, { month: 'short' }))}</button>`).join('')}</div>
-    <div class="meta" style="margin:8px 0 16px">For a payment that belongs to another month, like a roommate's share of next month's rent</div>
+    <div class="meta" style="margin:8px 0 16px">For a payment that belongs to another month, like a roommate's share of next month's rent</div>`}
     ${t.merchant ? `<div class="sheet-label" style="margin-top:0">Icon for ${esc(name)}</div>
       <div class="swatches" role="group" aria-label="Icon">
         ${t.has_logo ? `<button type="button" class="swatch auto" data-icon="logo">Logo</button>` : ''}
@@ -1778,6 +1789,23 @@ function editTx(t, cats, done) {
   if (urlInput) urlInput.oninput = preview;
   if (t.merchant) preview();
   s.querySelector('#cancel').onclick = closeSheet;
+  // Paid back: a Zelle picks the charge it pays back; a charge lists the Zelles paying it back
+  const unlink = async (id) => {
+    try { await api(`/api/transactions/${encodeURIComponent(id)}/payback`, { method: 'DELETE' }); closeSheet(); toast('Unlinked'); done(); }
+    catch (e) { toast(e.message); }
+  };
+  s.querySelector('#pb-pick')?.addEventListener('click', () => pickPayback(t, done));
+  s.querySelector('#pb-unlink')?.addEventListener('click', () => unlink(t.id));
+  const pbList = s.querySelector('#paybacks');
+  if (pbList) {
+    api(`/api/transactions/${encodeURIComponent(t.id)}/paybacks`).then((zs) => {
+      pbList.innerHTML = zs.map((z) => `<div><span class="grow ellipsis">${esc(p2pOf(z) ? nice(p2pOf(z).who) : nice(z.merchant || z.name))}
+          <span class="meta" style="display:block">${esc(shortDay(z.date))} · ${esc(z.account)} ····${esc(z.mask)}</span></span>
+          <span class="amount in">${txAmt(z.amount)}</span><button type="button" class="btn danger" data-unlink="${esc(z.id)}">Unlink</button></div>`).join('')
+        || '<div class="meta">None</div>';
+      pbList.querySelectorAll('[data-unlink]').forEach((b) => (b.onclick = () => unlink(b.dataset.unlink)));
+    }).catch((e) => { pbList.innerHTML = `<div class="meta">${esc(e.message)}</div>`; });
+  }
   s.querySelector('#save').onclick = async () => {
     try {
       if (iconChoice === 'image' && !/^https:\/\//.test(imageUrl())) throw new Error('Paste an image link that starts with https://');
@@ -1788,7 +1816,7 @@ function editTx(t, cats, done) {
           image: iconChoice === 'image' ? imageUrl() : null,
         } });
       }
-      const always = s.querySelector('#always').checked;
+      const always = Boolean(s.querySelector('#always')?.checked);
       const body = {};
       // only what changed: re-saving the same category would mark it as picked by you
       if (chosen !== t.category || (always && countIn === startCountIn)) Object.assign(body, { category: chosen, applyToMerchant: always });
@@ -1797,6 +1825,50 @@ function editTx(t, cats, done) {
       closeSheet(); toast(r.updated > 1 ? `Updated ${r.updated} transactions` : 'Saved'); done();
     } catch (e) { toast(e.message); }
   };
+}
+
+/**
+ * "Pays back…": pick the charge a Zelle someone sent you pays back. Suggestions are charges from the month
+ * before it that match its amount (or ½, ⅓, ¼ of it); the merchant this person paid back last time comes
+ * first. The search finds any charge by merchant or description. Linking makes the charge count net of it.
+ */
+function pickPayback(t, done) {
+  const who = p2pOf(t)?.who;
+  const s = openSheet(`
+    <div class="sheet-head"><div class="grow"><div class="title">Pays back…</div>
+      <div class="meta">${esc(who ? `Zelle from ${nice(who)}` : nice(t.merchant || t.name))} · ${esc(shortDay(t.date))}</div></div>
+      <div class="amount in" style="font-size:17px">${txAmt(t.amount)}</div></div>
+    <label class="search" style="margin-top:16px">${icon('search')}<input id="pb-q" type="search" placeholder="Search charges" aria-label="Search charges" autocomplete="off"></label>
+    <div class="sheet-label" id="pb-label">Likely charges</div>
+    <div class="rows sheet-rows" id="pb-list"><div class="meta">Loading…</div></div>
+    <div style="display:flex;gap:8px;margin-top:16px"><button class="btn secondary" id="pb-cancel" style="flex:1">Cancel</button></div>`);
+  const list = s.querySelector('#pb-list');
+  const row = (c) => `<button type="button" class="row" data-pick="${esc(c.id)}">${tile(c)}
+    <span class="grow"><span class="title ellipsis" style="display:block">${esc(nice(c.merchant || c.name))}${c.like_last_time ? '<span class="tag">Like last time</span>' : ''}${c.pending ? '<span class="tag">pending</span>' : ''}</span>
+      <span class="tx-meta"><span class="tx-date">${esc(shortDay(c.date))}</span><span class="chip-cat" style="--c:${catColor(c.category)}">${esc(c.category)}</span>${c.share && c.share !== 'all' ? `<span class="tx-date">${esc(c.share)} of it</span>` : ''}${acctChip(c)}</span></span>
+    <span class="amount">${txAmt(c.amount)}</span></button>`;
+  let seq = 0;
+  const load = async (q) => {
+    const mine = ++seq;
+    try {
+      const r = await api(`/api/transactions/${encodeURIComponent(t.id)}/payback-candidates${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+      if (mine !== seq) return;
+      s.querySelector('#pb-label').textContent = q ? 'Charges found' : 'Likely charges';
+      list.innerHTML = r.candidates.map(row).join('') || `<div class="meta">${q ? 'No charges match' : 'No charges in the month before it. Search for one.'}</div>`;
+    } catch (e) { if (mine === seq) list.innerHTML = `<div class="meta">${esc(e.message)}</div>`; }
+  };
+  list.onclick = async (e) => {
+    const b = e.target.closest('[data-pick]');
+    if (!b) return;
+    try {
+      const r = await api(`/api/transactions/${encodeURIComponent(t.id)}/payback`, { method: 'PUT', body: { charge: b.dataset.pick } });
+      closeSheet(); toast(`Pays back ${nice(r.merchant || 'the charge')}`); done();
+    } catch (err) { toast(err.message); }
+  };
+  let timer;
+  s.querySelector('#pb-q').oninput = (e) => { clearTimeout(timer); timer = setTimeout(() => load(e.target.value.trim()), 300); };
+  s.querySelector('#pb-cancel').onclick = closeSheet;
+  load('');
 }
 
 // ================= budgets =================
