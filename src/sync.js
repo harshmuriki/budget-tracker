@@ -2,6 +2,7 @@ import { plaid, RECONNECT_CODES, EXPIRING } from './plaid.js';
 import { categorize, countsInFromMemo } from './categories.js';
 import { all, first, batchChunks, nowIso } from './db.js';
 import { cleanName, wireName } from './names.js';
+import { tagNewRows, followLabels } from './labels.js';
 
 async function saveAccounts(env, itemId, accounts) {
   const db = env.DB;
@@ -104,23 +105,32 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
 
     const rules = await all(db, 'SELECT pattern, category FROM rules');
     const firstSync = !item.cursor;
-    let cursor = item.cursor || undefined;
-    let hasMore = true;
-    let pages = 0;
-    const added = [];
-    const modified = [];
-    const removed = [];
-    let accounts = null;
-
-    while (hasMore && pages < maxPages) {
-      const r = await plaid(env, '/transactions/sync', { access_token: item.access_token, cursor, count: 500 });
-      added.push(...r.added);
-      modified.push(...r.modified);
-      removed.push(...r.removed);
-      accounts = r.accounts && r.accounts.length ? r.accounts : accounts;
-      hasMore = r.has_more;
-      cursor = r.next_cursor;
-      pages++;
+    let cursor, hasMore, pages, added, modified, removed, accounts;
+    // If the bank changes data mid-pagination, Plaid wants the whole pass redone from the starting cursor,
+    // so the pages fetched so far are thrown away (nothing is written until the loop ends).
+    for (let attempt = 1; ; attempt++) {
+      cursor = item.cursor || undefined;
+      hasMore = true;
+      pages = 0;
+      added = [];
+      modified = [];
+      removed = [];
+      accounts = null;
+      try {
+        while (hasMore && pages < maxPages) {
+          const r = await plaid(env, '/transactions/sync', { access_token: item.access_token, cursor, count: 500 });
+          added.push(...r.added);
+          modified.push(...r.modified);
+          removed.push(...r.removed);
+          accounts = r.accounts && r.accounts.length ? r.accounts : accounts;
+          hasMore = r.has_more;
+          cursor = r.next_cursor;
+          pages++;
+        }
+        break;
+      } catch (err) {
+        if (err.code !== 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION' || attempt >= 3) throw err;
+      }
     }
 
     if (accounts) await saveAccounts(env, item.item_id, accounts);
@@ -150,12 +160,38 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
          WHERE id=?2 AND EXISTS (SELECT 1 FROM transactions WHERE id=?1 AND budget_date IS NOT NULL)`,
       ).bind(t.pending_transaction_id, t.transaction_id));
     }
-    for (const r of removed) stmts.push(db.prepare('DELETE FROM transactions WHERE id=?').bind(r.transaction_id));
+    // ...and a Zelle you linked to the charge it pays back stays linked; Zelles linked to a pending charge
+    // move to the posted one
+    for (const t of added) {
+      if (!t.pending_transaction_id) continue;
+      stmts.push(db.prepare(
+        `UPDATE transactions SET payback_of=(SELECT payback_of FROM transactions WHERE id=?1), payback_was=(SELECT payback_was FROM transactions WHERE id=?1)
+         WHERE id=?2 AND EXISTS (SELECT 1 FROM transactions WHERE id=?1 AND payback_of IS NOT NULL)`,
+      ).bind(t.pending_transaction_id, t.transaction_id));
+      stmts.push(db.prepare('UPDATE transactions SET payback_of=?2 WHERE payback_of=?1').bind(t.pending_transaction_id, t.transaction_id));
+    }
+    // ...and its trip label (or that you took one off it)
+    for (const t of added) {
+      if (!t.pending_transaction_id) continue;
+      stmts.push(db.prepare(
+        `UPDATE transactions SET label_id=(SELECT label_id FROM transactions WHERE id=?1), label_manual=(SELECT label_manual FROM transactions WHERE id=?1)
+         WHERE id=?2 AND label_id IS NULL AND EXISTS (SELECT 1 FROM transactions WHERE id=?1 AND label_id IS NOT NULL)`,
+      ).bind(t.pending_transaction_id, t.transaction_id));
+      stmts.push(db.prepare('INSERT OR IGNORE INTO label_removed (label_id, tx_id) SELECT label_id, ?2 FROM label_removed WHERE tx_id=?1')
+        .bind(t.pending_transaction_id, t.transaction_id));
+    }
+    for (const r of removed) {
+      stmts.push(db.prepare('DELETE FROM transactions WHERE id=?').bind(r.transaction_id));
+      stmts.push(db.prepare('DELETE FROM label_removed WHERE tx_id=?').bind(r.transaction_id));
+    }
     stmts.push(db.prepare(`UPDATE items SET cursor=?, ${OK_STATUS}, last_sync=? WHERE item_id=?`).bind(cursor, EXPIRING, EXPIRING, stamp, item.item_id));
     await batchChunks(db, stmts);
     // pairs only change when transactions do (most syncs bring nothing new)
     if (added.length || modified.length || removed.length) await pairTransactions(db);
     if (!hasMore) await refreshExtras(env, item);
+    // trip labels take charges that post after you made the label (only labels whose dates touch these rows),
+    // after the recurring streams are fresh so rent and subscriptions stay out
+    if (added.length || modified.length) await tagNewRows(env, [...added, ...modified].map((t) => t.date)).catch((e) => console.error('labels', e.message));
 
     return { added: firstSync ? [] : added, hasMore, count: added.length };
   } catch (err) {
@@ -219,7 +255,7 @@ export async function pairTransactions(db) {
           AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.refund_of = c.id)
           AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.paid_for = c.id)
         ORDER BY c.date DESC, c.id LIMIT 1)
-      WHERE r.amount < 0 AND r.pending = 0 AND r.refund_of IS NULL AND r.paid_for IS NULL
+      WHERE r.amount < 0 AND r.pending = 0 AND r.refund_of IS NULL AND r.paid_for IS NULL AND r.payback_of IS NULL
         AND r.category NOT IN ('Transfer', 'Income')`),
     // two refunds can't share a charge: keep the first link
     db.prepare(`UPDATE transactions SET refund_of = NULL WHERE refund_of IS NOT NULL AND EXISTS (
@@ -229,7 +265,29 @@ export async function pairTransactions(db) {
     db.prepare(`UPDATE transactions SET category = (SELECT c.category FROM transactions c WHERE c.id = transactions.refund_of)
       WHERE refund_of IS NOT NULL AND user_category = 0
         AND category <> (SELECT c.category FROM transactions c WHERE c.id = transactions.refund_of)`),
+    ...paybackStatements(db),
   ]);
+}
+
+/**
+ * Zelles you linked to the charge they pay back (payback_of, set from the Zelle's sheet; never automatic):
+ * a Zelle whose charge went away (Plaid removed it) goes back to what it was before linking, and the rest
+ * follow their charge's category and budget month. Run after every sync and after you change a charge.
+ * Both read only linked Zelles (index tx_payback_of).
+ */
+export function paybackStatements(db) {
+  return [
+    db.prepare(`UPDATE transactions SET category = COALESCE(json_extract(payback_was, '$.category'), category),
+        user_category = COALESCE(json_extract(payback_was, '$.user_category'), 0),
+        budget_date = json_extract(payback_was, '$.budget_date'), payback_of = NULL, payback_was = NULL,
+        label_id = NULL, label_manual = 0
+      WHERE payback_of IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transactions c WHERE c.id = transactions.payback_of)`),
+    db.prepare(`UPDATE transactions AS z SET category = c.category, budget_date = COALESCE(c.budget_date, c.date)
+      FROM transactions c
+      WHERE z.payback_of IS NOT NULL AND c.id = z.payback_of
+        AND (z.category IS NOT c.category OR z.budget_date IS NOT COALESCE(c.budget_date, c.date))`),
+    followLabels(db),
+  ];
 }
 
 // ---- Extras: Plaid's recurring streams, card liabilities, and investments on a banking connection ----

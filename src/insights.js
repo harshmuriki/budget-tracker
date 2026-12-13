@@ -1,10 +1,10 @@
-import { all, first, localDate, monthOf, addMonths, daysInMonth, budgetsFor, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED } from './db.js';
+import { all, first, localDate, monthOf, addMonths, daysInMonth, budgetsFor, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED, NOT_EXCLUDED } from './db.js';
 import { NON_SPEND, GROUPS, BUCKETS, allocate } from './categories.js';
 
 // Spending = card/bank transactions on visible accounts, excluding income and transfers.
 // Spending is dated by COUNT_DATE, so a payment you moved to another month counts there.
-// A fully refunded charge and its refund count nowhere, as on Activity.
-const SPEND_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN (${NON_SPEND.map(() => '?').join(',')}) AND ${NOT_REFUNDED}`;
+// A fully refunded charge and its refund count nowhere, as on Activity, nor does a label kept out of budgets.
+const SPEND_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN (${NON_SPEND.map(() => '?').join(',')}) AND ${NOT_REFUNDED} AND ${NOT_EXCLUDED}`;
 
 export async function spendByCategory(db, fromDate, toDate) {
   // the t.date window (a budget month is never more than 2 months from the date) lets the date index do the work
@@ -70,7 +70,7 @@ export async function overview(env, month) {
   ]);
 
   // Money in: this month's deposits by source, last month's total, and the 3-month average
-  const INCOME_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category='Income'`;
+  const INCOME_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category='Income' AND ${NOT_EXCLUDED}`;
   // dated by COUNT_DATE like spending, so a paycheck moved to another month counts there; the t.date
   // window (a payment is never moved more than 2 months) keeps the date index in use
   const IN_DATES = `${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ? AND t.date >= ? AND t.date <= ?`;
