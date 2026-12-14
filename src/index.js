@@ -62,8 +62,29 @@ async function authorized(req, env) {
   return crypto.subtle.timingSafeEqual(enc.encode(got), enc.encode(expected));
 }
 
+// The agent token (AGENT_TOKEN, a bearer) lets Claude Code use the API even with Pocket ID on, but only for these
+// routes: reading spending and transactions, and the per-transaction edits the app makes (category, month, split,
+// label, Zelle link, labels, shared entries). Never Plaid connections, sync, settings, email or paid lookups.
+const AGENT_ROUTES = new Set([
+  'GET /api/overview', 'GET /api/months', 'GET /api/budgets', 'GET /api/recurring', 'GET /api/accounts', 'GET /api/labels',
+  'GET /api/shared', 'GET /api/transactions', 'GET /api/transactions/summary', 'GET /api/transactions/:id/split',
+  'GET /api/transactions/:id/paybacks', 'GET /api/transactions/:id/payback-candidates',
+  'PATCH /api/transactions/:id', 'PUT /api/transactions/:id/split', 'DELETE /api/transactions/:id/split',
+  'PUT /api/transactions/:id/label', 'DELETE /api/transactions/:id/label',
+  'PUT /api/transactions/:id/payback', 'DELETE /api/transactions/:id/payback',
+  'POST /api/labels', 'PATCH /api/labels/:id', 'POST /api/shared/entries', 'PATCH /api/shared/entries/:id',
+]);
+
+async function agentToken(req, env) {
+  const expected = env.AGENT_TOKEN || '';
+  const got = (req.headers.get('Authorization') || '').replace(/^Bearer /, '');
+  if (expected.length < 32 || got.length !== expected.length) return false;
+  const enc = new TextEncoder();
+  return crypto.subtle.timingSafeEqual(enc.encode(got), enc.encode(expected));
+}
+
 const routes = [];
-const route = (method, pattern, handler) => routes.push({ method, re: new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`), handler });
+const route = (method, pattern, handler) => routes.push({ method, pattern, re: new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`), handler });
 
 // ---------- Overview / insights ----------
 route('GET', '/api/overview', (env, req, url) => overview(env, monthOfParam(url.searchParams)));
@@ -678,7 +699,8 @@ export default {
     // the session is a cookie, so refuse changes sent from another site's page
     const origin = req.headers.get('Origin');
     if (!['GET', 'HEAD'].includes(req.method) && origin && origin !== url.origin) return json({ error: 'Cross-site request refused' }, 403);
-    if (!(await authorized(req, env))) {
+    const agent = await agentToken(req, env);
+    if (!agent && !(await authorized(req, env))) {
       return oidcEnabled(env) ? json({ error: 'Sign in', login: 'oidc' }, 401) : json({ error: 'Wrong password', login: 'password' }, 401);
     }
 
@@ -692,6 +714,8 @@ export default {
     for (const r of routes) {
       const m = req.method === r.method && url.pathname.match(r.re);
       if (!m) continue;
+      if (agent && !AGENT_ROUTES.has(`${r.method} ${r.pattern}`)) return json({ error: 'Not available to the agent token' }, 403);
+      if (agent && req.method !== 'GET') console.log('agent', req.method, url.pathname);
       try {
         const out = await r.handler(env, req, url, m.groups || {});
         return out instanceof Response ? out : json(out);
