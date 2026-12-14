@@ -29,14 +29,12 @@ Everything runs on free tiers:
 - **Email:** at 80% and 100% of a budget, for large charges (default over $200), a Monday weekly summary and an optional daily digest.
 - **Sync:** every 2 hours on the server, whenever you open the app and the data is over 30 minutes old, or with the Sync button.
 
-## Planned features
+## Future plans
 
-Not built yet. New features are on hold while the app is cleaned up; these come after.
+Not built yet.
 
 - **Hide a transaction:** keep a transaction out of spending and budgets without deleting it, e.g. a purchase made for someone else or a one-off that shouldn't skew the averages.
-- **Split a transaction:** divide one charge across several categories or months, e.g. a Costco run that's part Groceries and part Household.
-- **Link Zelle payments to a transaction:** attach money a friend sends you (Zelle or Venmo) to the charge it pays back, so a shared dinner counts only your part.
-- **Labels for trips and events:** tag transactions with a label like "Denver trip" and see the total for that label, across categories and months.
+- **Accounts for two people:** you and your partner each sign in to your own budget (your own banks, categories, budgets and labels), and the things you share (shared charges, who owes whom, shared labels) show up for both of you.
 
 ## How it's built
 
