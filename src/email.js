@@ -1,6 +1,7 @@
 import { all, first, getSettings, localDate, monthOf, nowIso, budgetsFor, NOT_REFUNDED, NOT_EXCLUDED } from './db.js';
 import { overview, spendByCategory, recurring, budgetModel } from './insights.js';
 import { cleanName, wireName } from './names.js';
+import { NON_SPEND_SQL } from './categories.js';
 
 const money = (n) => (n < 0 ? '-' : '') + '$' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -154,7 +155,7 @@ export async function sendSummary(env, kind) {
   const periodTotal = period.reduce((s, r) => s + r.spent, 0);
   const txs = await all(db,
     `SELECT t.merchant, t.amount, t.date FROM transactions t JOIN accounts a ON a.account_id=t.account_id
-     WHERE a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN ('Income','Transfer') AND ${NOT_REFUNDED} AND ${NOT_EXCLUDED}
+     WHERE a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN (${NON_SPEND_SQL}) AND ${NOT_REFUNDED} AND ${NOT_EXCLUDED}
        AND t.date >= ? AND t.date <= ? ORDER BY t.amount DESC LIMIT 5`, start, end);
 
   let html = `<p style="font-size:15px">You spent <b>${money(periodTotal)}</b> ${kind === 'weekly' ? `in the last 7 days (${start} to ${end})` : `yesterday (${end})`}.</p>`;

@@ -1,10 +1,10 @@
-import { ensureSchema, all, first, getSettings, DEFAULT_SETTINGS, nowIso, batchChunks, localDate, monthOf, budgetsFor, INCOME_KEY, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED, NOT_EXCLUDED, NOT_SPLIT, hexColor } from './db.js';
+import { ensureSchema, all, first, getSettings, DEFAULT_SETTINGS, PARTNER_KEYS, nowIso, batchChunks, localDate, monthOf, budgetsFor, INCOME_KEY, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED, NOT_EXCLUDED, NOT_SPLIT, hexColor } from './db.js';
 import { plaid } from './plaid.js';
 import { syncAll, syncItem, getItem, refreshExtras } from './sync.js';
 import { plaidWebhook, ensureWebhooks, webhookUrl } from './webhooks.js';
 import { overview, recurring, categoryAverages, netWorth, monthlyTotals, investments, investmentHistory } from './insights.js';
 import { checkAlerts, sendSummary, sendEmail, isMondayLocal } from './email.js';
-import { CATEGORIES, NON_SPEND, BUDGET_KEYS, BUCKETS, GROUPS } from './categories.js';
+import { CATEGORIES, NON_SPEND, NON_SPEND_SQL, BUDGET_KEYS, BUCKETS, GROUPS } from './categories.js';
 import { CARD_CATALOG, catalogChoices } from './cards.js';
 import { yourCards, rankCards } from './advisor.js';
 import { refreshPerks } from './research.js';
@@ -12,6 +12,7 @@ import { oidcEnabled, sessionUser, handleAuth } from './oidc.js';
 import { P2P, categorize, isPeerPayment, p2pOf } from './categories.js';
 import { paybackStatements } from './sync.js';
 import { listLabels, saveLabel, deleteLabel, setTxLabel, followLabels } from './labels.js';
+import { savePartner, sharedView, addEntry, updateEntry, deleteEntry } from './shared.js';
 import { planSplit, enteredFrom, splitParent, splitStatements, unsplitStatements, checkSplittable, isRest, pieceNo } from './split.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -108,8 +109,9 @@ function labelIdOf(v) {
 // The WHERE clause shared by the transaction list and its summary
 function txFilters(p) {
   // A payment that paid off one charge at once, or a refund of a whole charge, shows as part of that charge;
-  // a charge split across categories shows as its pieces
-  const where = ['t.paid_for IS NULL', 't.refund_of IS NULL', NOT_SPLIT];
+  // a charge split across categories shows as its pieces. What your partner paid shows as your share alone
+  // (src/shared.js): its Shared row, what you owe her, is on the Shared page.
+  const where = ['t.paid_for IS NULL', 't.refund_of IS NULL', NOT_SPLIT, "NOT (t.shared_entry IS NOT NULL AND t.category = 'Shared')"];
   const args = [];
   const month = monthOfParam(p);
   if (month) { where.push(`${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ?`); args.push(`${month}-01`, `${month}-31`); }
@@ -145,7 +147,7 @@ route('GET', '/api/transactions', async (env, req, url) => {
             t.payback_of, CASE WHEN t.payback_of IS NOT NULL THEN (SELECT COALESCE(c.merchant, c.name) FROM transactions c WHERE c.id = t.payback_of) END AS payback_merchant,
             (SELECT ROUND(-SUM(x.amount), 2) FROM transactions x WHERE x.payback_of = t.id) AS paid_back,
             t.label_id, (SELECT l.name FROM labels l WHERE l.id = t.label_id) AS label,
-            a.name AS account, a.mask, a.type AS account_type, a.color AS account_color
+            t.shared_entry, t.shared_paid, t.split_pct, a.name AS account, a.mask, a.type AS account_type, a.color AS account_color
      FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
      WHERE ${where.join(' AND ')} AND a.hidden=0 ORDER BY ${TX_SORTS[p.get('sort')] || TX_SORTS.recent} LIMIT ? OFFSET ?`,
     ...args, limit + 1, offset);
@@ -155,15 +157,16 @@ route('GET', '/api/transactions', async (env, req, url) => {
 
 // Totals and a day-by-day series for whatever the Activity page is filtered to.
 // Without a category filter, "out" is spending (no transfers or card payments) and "in" is income.
-// "net" is everything in view added up (a label's total). A label kept out of budgets is left out
-// unless the view is that label.
+// "net" is everything in view added up (a label's total), less your partner's share of charges (Shared) unless
+// the view is a category. A label kept out of budgets is left out unless the view is that label.
 route('GET', '/api/transactions/summary', async (env, req, url) => {
   const p = url.searchParams;
   const { where, args, hasCategory, hasLabel } = txFilters(p);
   // a refunded charge and its refund cancel out, so neither is in the totals
   const base = `FROM transactions t JOIN accounts a ON a.account_id=t.account_id WHERE ${where.join(' AND ')} AND a.hidden=0
     AND ${NOT_REFUNDED}${hasLabel ? '' : ` AND ${NOT_EXCLUDED}`}`;
-  const out = hasCategory ? 't.amount > 0' : `t.amount > 0 AND t.category NOT IN ('Income','Transfer')`;
+  const out = hasCategory ? 't.amount > 0' : `t.amount > 0 AND t.category NOT IN (${NON_SPEND_SQL})`;
+  const net = hasCategory ? 't.amount' : "CASE WHEN t.category = 'Shared' THEN 0 ELSE t.amount END";
   const inn = hasCategory ? 't.amount < 0' : `t.amount < 0 AND t.category = 'Income'`;
   const [days, cats, span] = await Promise.all([
     all(env.DB, `SELECT ${COUNT_DATE} AS date, ROUND(SUM(CASE WHEN ${out} THEN t.amount ELSE 0 END), 2) AS out,
@@ -171,7 +174,7 @@ route('GET', '/api/transactions/summary', async (env, req, url) => {
                  ${base} GROUP BY ${COUNT_DATE} ORDER BY ${COUNT_DATE}`, ...args),
     all(env.DB, `SELECT t.category, ROUND(SUM(t.amount), 2) AS spent ${base} AND ${out} GROUP BY t.category ORDER BY spent DESC`, ...args),
     first(env.DB, `SELECT MIN(t.date) AS first, MAX(t.date) AS last, MIN(${COUNT_DATE}) AS countFirst, MAX(${COUNT_DATE}) AS countLast,
-                   COUNT(*) AS n, ROUND(COALESCE(SUM(t.amount), 0), 2) AS net ${base}`, ...args),
+                   COUNT(*) AS n, ROUND(COALESCE(SUM(${net}), 0), 2) AS net ${base}`, ...args),
   ]);
   // the bars go by the month each row counts in, so the range covers those dates (a charge moved
   // to next month still gets its bar)
@@ -196,12 +199,14 @@ route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
   const { category, applyToMerchant, countIn } = await req.json();
   if (category !== undefined && !CATEGORIES.includes(category)) return json({ error: 'Unknown category' }, 400);
   if (countIn !== undefined && !isMonth(countIn)) return json({ error: 'countIn must be YYYY-MM' }, 400);
-  const tx = await first(env.DB, 'SELECT id, merchant, date, payback_of, split_of, is_split FROM transactions WHERE id=?', params.id);
+  const tx = await first(env.DB, 'SELECT id, merchant, date, category, payback_of, split_of, is_split, shared_entry FROM transactions WHERE id=?', params.id);
   if (!tx) return json({ error: 'Not found' }, 404);
   // a Zelle linked to the charge it pays back takes that charge's category and month
   if (tx.payback_of && (category !== undefined || countIn !== undefined)) return json({ error: 'This payment follows the charge it pays back. Unlink it first.' }, 400);
   // a split charge's category is each piece's
   if (tx.is_split && category !== undefined) return json({ error: 'This charge is split: change the category of one of its pieces' }, 400);
+  // what you owe your partner for something she paid follows the entry (change it from Shared)
+  if (tx.shared_entry && tx.category === 'Shared' && (category !== undefined || countIn !== undefined)) return json({ error: 'Change this from the Shared page' }, 400);
   const stmts = [];
   // Its own month is saved as its own date (not NULL), so a note on it can't move it again. A piece counts in
   // its charge's month, so on a piece this moves the whole charge (and its pieces follow).
@@ -218,7 +223,7 @@ route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
     stmts.push(env.DB.prepare('DELETE FROM rules WHERE LOWER(pattern)=LOWER(?) AND pattern<>?').bind(tx.merchant, tx.merchant));
     stmts.push(env.DB.prepare('INSERT INTO rules (pattern, category) VALUES (?, ?) ON CONFLICT(pattern) DO UPDATE SET category=excluded.category').bind(tx.merchant, category));
     // split charges and their pieces keep the categories you split them into
-    const others = `LOWER(merchant)=LOWER(?) AND payback_of IS NULL AND split_of IS NULL AND is_split IS NOT 1`;
+    const others = `LOWER(merchant)=LOWER(?) AND payback_of IS NULL AND split_of IS NULL AND is_split IS NOT 1 AND shared_entry IS NULL`;
     stmts.push(env.DB.prepare(`UPDATE transactions SET category=?, user_category=1 WHERE ${others}`).bind(category, tx.merchant));
     updated = (await first(env.DB, `SELECT COUNT(*) AS n FROM transactions WHERE ${others}`, tx.merchant)).n;
   }
@@ -237,7 +242,7 @@ const CHARGE_COLS = `t.id, t.date, t.budget_date, t.name, t.merchant, t.amount, 
 const CHARGE_FROM = `FROM transactions t JOIN accounts a ON a.account_id = t.account_id ${PREFS_JOIN}`;
 // Spending a Zelle can pay back: a charge in a spending category, not refunded or paid off at once. A split
 // charge offers its pieces instead (NOT_REFUNDED leaves the charge itself out), so you pick the category it nets against.
-const CHARGE_OK = `t.amount > 0 AND t.category NOT IN ('Income', 'Transfer', '${P2P}')
+const CHARGE_OK = `t.amount > 0 AND t.category NOT IN (${NON_SPEND_SQL}, '${P2P}')
   AND t.paid_for IS NULL AND t.payback_of IS NULL AND ${NOT_REFUNDED}`;
 
 // A payment someone sent you: money in, through Zelle, Venmo and the like (a memo may have filed it under Housing)
@@ -246,6 +251,7 @@ async function paybackZelle(env, id) {
       split_of, is_split FROM transactions WHERE id=?`, id);
   if (!z) throw Object.assign(new Error('Not found'), { status: 404 });
   if (z.split_of || z.is_split) throw badRequest('A payment split across categories can\'t pay back a charge. Unsplit it first.');
+  if (z.category === 'Shared' && !z.payback_of) throw badRequest('This Zelle settles up with your partner. Mark it "Not a settle-up" first.');
   if (!(z.amount < 0 && (z.payback_was || z.category === P2P || isPeerPayment(z)))) {
     throw badRequest('Only money someone sent you through Zelle or Venmo can pay back a charge');
   }
@@ -478,7 +484,8 @@ route('GET', '/api/accounts', async (env) => ({
   // card statement details (Plaid Liabilities) ride along on credit accounts
   accounts: await all(env.DB, `SELECT a.account_id, a.item_id, a.name, a.official_name, a.mask, a.type, a.subtype, a.current, a.available, a.credit_limit, a.hidden, a.color,
       l.statement_balance, l.statement_date, l.minimum_payment, l.due_date, l.last_payment_amount, l.last_payment_date, l.is_overdue, l.apr
-    FROM accounts a LEFT JOIN card_liabilities l ON l.account_id = a.account_id ORDER BY a.type, a.name`),
+    FROM accounts a LEFT JOIN card_liabilities l ON l.account_id = a.account_id
+    WHERE a.subtype IS NOT 'partner' ORDER BY a.type, a.name`), // not the virtual account for what your partner paid
   holdings: await all(env.DB, 'SELECT account_id, symbol, name, quantity, value FROM holdings ORDER BY value DESC'),
   netWorth: await netWorth(env.DB),
 }));
@@ -613,13 +620,24 @@ route('GET', '/api/settings', async (env) => ({
   plaidEnv: env.PLAID_ENV,
 }));
 
+// Also your partner for shared expenses (partnerName, partnerZelleNames, partnerSince; an empty name stops
+// tracking): saving them reruns the settle-up rule on her Zelles (src/shared.js savePartner)
 route('PUT', '/api/settings', async (env, req) => {
   const body = await req.json();
   const stmts = Object.entries(body).filter(([k]) => k in DEFAULT_SETTINGS)
     .map(([k, v]) => env.DB.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').bind(k, String(v)));
   await batchChunks(env.DB, stmts);
+  if (PARTNER_KEYS.some((k) => k in body)) return { ok: true, ...(await savePartner(env.DB, body)) };
   return { ok: true };
 });
+
+// ---------- Shared expenses with your partner ----------
+// The balance (positive = she owes you) and the latest 100 things that moved it; "she paid" entries:
+// { amount (what she paid), note, category, date, pct (your share, default 50) }
+route('GET', '/api/shared', (env) => sharedView(env.DB));
+route('POST', '/api/shared/entries', async (env, req) => addEntry(env.DB, await req.json()));
+route('PATCH', '/api/shared/entries/:id', async (env, req, url, params) => updateEntry(env.DB, params.id, await req.json()));
+route('DELETE', '/api/shared/entries/:id', (env, req, url, params) => deleteEntry(env.DB, params.id));
 
 route('POST', '/api/test-email', async (env) => {
   const r = await sendEmail(env, 'Test email from Budget', '<p>Email alerts are working.</p>');

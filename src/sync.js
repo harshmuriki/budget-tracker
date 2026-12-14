@@ -1,9 +1,10 @@
 import { plaid, RECONNECT_CODES, EXPIRING } from './plaid.js';
-import { categorize, countsInFromMemo } from './categories.js';
+import { categorize, countsInFromMemo, SHARED } from './categories.js';
 import { all, first, batchChunks, nowIso } from './db.js';
 import { cleanName, wireName } from './names.js';
 import { tagNewRows, followLabels } from './labels.js';
 import { rescaleSplits, followSplits } from './split.js';
+import { partnerOf, settles } from './shared.js';
 
 async function saveAccounts(env, itemId, accounts) {
   const db = env.DB;
@@ -71,7 +72,8 @@ async function saveInvestmentHistory(env, item, holdingSecurities = []) {
   await batchChunks(db, stmts);
 }
 
-function txRow(t, itemId, rules, stamp) {
+// partner: from shared.js partnerOf; a Zelle with her settles up, so it goes to Shared (unless you picked a category)
+function txRow(t, itemId, rules, stamp, partner) {
   const cp = (t.counterparties || []).find((c) => c.type === 'merchant') || (t.counterparties || [])[0] || {};
   // a wire names the person on the other end better than anything Plaid fills in
   const merchant = wireName(t.name) || t.merchant_name || cp.name || cleanName(t.name);
@@ -79,7 +81,7 @@ function txRow(t, itemId, rules, stamp) {
   const pfc = t.personal_finance_category || {};
   return [
     t.transaction_id, t.account_id, itemId, t.date, t.name, merchant, t.amount,
-    categorize({ ...t, merchant }, rules), pfc.primary || null, pfc.detailed || null, t.pending ? 1 : 0,
+    settles(partner, t) ? SHARED : categorize({ ...t, merchant }, rules), pfc.primary || null, pfc.detailed || null, t.pending ? 1 : 0,
     t.pending_transaction_id || null, logo, countsInFromMemo(t.name, t.date), stamp,
   ];
 }
@@ -105,6 +107,7 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
     }
 
     const rules = await all(db, 'SELECT pattern, category FROM rules');
+    const partner = await partnerOf(db);
     const firstSync = !item.cursor;
     let cursor, hasMore, pages, added, modified, removed, accounts;
     // If the bank changes data mid-pagination, Plaid wants the whole pass redone from the starting cursor,
@@ -144,7 +147,7 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
         plaid_category=excluded.plaid_category, plaid_detailed=excluded.plaid_detailed, pending=excluded.pending, logo=excluded.logo,
         budget_date = COALESCE(transactions.budget_date, excluded.budget_date),
         category = CASE WHEN transactions.user_category=1 THEN transactions.category ELSE excluded.category END`;
-    const stmts = [...added, ...modified].map((t) => db.prepare(upsert).bind(...txRow(t, item.item_id, rules, stamp)));
+    const stmts = [...added, ...modified].map((t) => db.prepare(upsert).bind(...txRow(t, item.item_id, rules, stamp, partner)));
     // A posted transaction replacing a pending one keeps the category you picked for the pending one.
     for (const t of added) {
       if (!t.pending_transaction_id) continue;
@@ -234,7 +237,7 @@ export async function pairTransactions(db) {
           AND c.category NOT IN ('Transfer', 'Income') AND c.split_of IS NULL
           AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.paid_for = c.id)
         ORDER BY c.date, c.id LIMIT 1)
-      WHERE pay.amount < 0 AND pay.pending = 0 AND pay.paid_for IS NULL AND pay.split_of IS NULL
+      WHERE pay.amount < 0 AND pay.pending = 0 AND pay.paid_for IS NULL AND pay.split_of IS NULL AND pay.account_id <> 'partner'
         AND (LOWER(pay.name) LIKE '%payment%' OR LOWER(COALESCE(pay.merchant, '')) LIKE '%payment%')`),
     // the charge went away (Plaid removed it): show the payment again
     db.prepare('UPDATE transactions SET paid_for = NULL WHERE paid_for IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transactions c WHERE c.id = transactions.paid_for)'),
@@ -252,7 +255,7 @@ export async function pairTransactions(db) {
           AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.funds = c.id)
         ORDER BY c.date, c.id LIMIT 1)
       WHERE b.amount > 0 AND b.pending = 0 AND b.funds IS NULL AND b.split_of IS NULL
-        AND b.account_id IN (SELECT account_id FROM accounts WHERE type = 'depository')`),
+        AND b.account_id IN (SELECT account_id FROM accounts WHERE type = 'depository' AND account_id <> 'partner')`),
     db.prepare(`UPDATE transactions SET funds = NULL WHERE funds IS NOT NULL AND EXISTS (
         SELECT 1 FROM transactions o WHERE o.funds = transactions.funds AND o.rowid < transactions.rowid)`),
     db.prepare('UPDATE transactions SET funds = NULL WHERE funds IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transactions c WHERE c.id = transactions.funds)'),
@@ -266,12 +269,13 @@ export async function pairTransactions(db) {
         WHERE c.account_id = r.account_id AND c.date BETWEEN date(r.date, '-60 day') AND r.date
           AND c.id <> r.id AND c.pending = 0 AND c.amount > 0 AND ROUND(c.amount, 2) = -ROUND(r.amount, 2)
           AND (LOWER(c.name) = LOWER(r.name) OR LOWER(c.merchant) = LOWER(r.merchant))
-          AND c.category NOT IN ('Transfer', 'Income') AND c.refund_of IS NULL AND c.split_of IS NULL
+          AND c.category NOT IN ('Transfer', 'Income', 'Shared') AND c.refund_of IS NULL AND c.split_of IS NULL
           AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.refund_of = c.id)
           AND NOT EXISTS (SELECT 1 FROM transactions o WHERE o.paid_for = c.id)
         ORDER BY c.date DESC, c.id LIMIT 1)
       WHERE r.amount < 0 AND r.pending = 0 AND r.refund_of IS NULL AND r.paid_for IS NULL AND r.payback_of IS NULL
-        AND r.split_of IS NULL AND r.is_split IS NOT 1 AND r.category NOT IN ('Transfer', 'Income')`),
+        AND r.split_of IS NULL AND r.is_split IS NOT 1 AND r.category NOT IN ('Transfer', 'Income', 'Shared')
+        AND r.account_id <> 'partner'`), // what your partner paid (src/shared.js) and settle-ups are never refunds
     // two refunds can't share a charge: keep the first link
     db.prepare(`UPDATE transactions SET refund_of = NULL WHERE refund_of IS NOT NULL AND EXISTS (
         SELECT 1 FROM transactions o WHERE o.refund_of = transactions.refund_of AND o.rowid < transactions.rowid)`),
