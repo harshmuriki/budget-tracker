@@ -5,8 +5,9 @@
 //   your share of something she paid     a "she paid" entry's Shared row (below)        -40
 //   her Zelle to you / yours to her      the Zelle itself, moved to Shared on sync     -170 / +40
 // Your partner (name, the name(s) her Zelles carry, the start date) is in the settings table, never in code.
+// The start date only decides which Zelles settle up on their own; what you share by hand always counts.
 import { all, first, getSettings, nowIso, batchChunks, NOT_REFUNDED, PARTNER_KEYS, LOGO_SQL, PREFS_JOIN } from './db.js';
-import { CATEGORIES, NON_SPEND, SHARED, categorize, p2pOf } from './categories.js';
+import { CATEGORIES, NON_SPEND, SHARED, categorize, p2pOf, isPeerPayment } from './categories.js';
 
 // "She paid" entries sit on this virtual account (no bank, no balance), so every Activity join and spending
 // total takes them like any account's. The Accounts page, net worth and the card advisor leave it out.
@@ -20,9 +21,11 @@ const isDate = (s) => {
   return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === s;
 };
 const clean = (s) => (typeof s === 'string' ? s.trim().replace(/\s+/g, ' ') : '');
-const nameKey = (s) => clean(s).toLowerCase();
+// A name as a set of words, so "CHHABRA ARSHIYA" matches "Arshiya Chhabra": lowercased, punctuation and
+// extra spaces aside, words sorted
+const nameKey = (s) => (typeof s === 'string' ? s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).sort().join(' ') : '');
 
-/** Your partner from the settings ({ name, since, zelleNames: lowercased }), or null when you're not tracking */
+/** Your partner from the settings ({ name, since, zelleNames: as nameKey }), or null when you're not tracking */
 export function partnerFrom(settings) {
   const name = clean(settings.partnerName);
   if (!name || !isDate(settings.partnerSince)) return null;
@@ -32,12 +35,27 @@ export const partnerOf = async (db) => partnerFrom(await getSettings(db));
 
 /**
  * A Zelle with your partner (either way), on or after the start date: it settles up, so it goes to Shared.
- * t: { name, amount, date }. Matched on who the bank's description names (p2pOf), case and spacing aside.
+ * t: { name, amount, date }. Matched on who the bank's description names (p2pOf), in any word order (nameKey).
  */
 export function settles(partner, t) {
   if (!partner?.zelleNames.length || !t.date || t.date < partner.since) return false;
   const who = p2pOf(t)?.who;
   return Boolean(who) && partner.zelleNames.includes(nameKey(who));
+}
+
+/**
+ * Why a transaction can't take this category (PATCH /api/transactions/:id), or null when it can. Your share of
+ * something she paid stays spending, else the entry breaks. Plain Shared is for Zelles (a settle-up); her part
+ * of a charge is a piece ("Shared with <name>"), so the charge stays your spending for the rest.
+ */
+export async function sharedCategoryError(db, id, category) {
+  if (!NON_SPEND.includes(category)) return null;
+  const t = await first(db, 'SELECT name, merchant, amount, category, split_of, shared_entry FROM transactions WHERE id = ?', id);
+  if (!t) return null;
+  if (t.shared_entry) return t.category === SHARED ? null : 'Your share of what she paid needs a spending category';
+  if (category !== SHARED || t.split_of || t.category === SHARED || t.category === 'Zelle & Venmo' || p2pOf(t) || isPeerPayment(t)) return null;
+  const partner = await partnerOf(db);
+  return `Use Shared with ${partner ? partner.name : 'your partner'} to share part of a charge`;
 }
 
 /**
@@ -101,9 +119,12 @@ export async function savePartner(db, body) {
   return { partner: after && { name: after.name, since: after.since }, moved };
 }
 
-// The Shared rows that count toward the balance (table aliased t). The literal category keeps the partial
-// index tx_shared in use, so only Shared rows are read; a refunded charge's pieces drop out (NOT_REFUNDED).
-const SHARED_ROWS = `t.category = 'Shared' AND t.date >= ? AND ${NOT_REFUNDED}`;
+// The Shared rows that count toward the balance (table aliased t): her pieces of charges and "she paid" entries
+// whatever their date, and Zelles that settled up: on their own from the start date on, or by your pick
+// (user_category) any day. The literal category keeps the partial index tx_shared in use, so only Shared rows
+// are read; a refunded charge's pieces drop out (NOT_REFUNDED).
+const SHARED_ROWS = `t.category = 'Shared' AND (t.date >= ? OR t.user_category = 1 OR t.split_of IS NOT NULL
+  OR t.account_id = '${PARTNER_ACCOUNT}') AND ${NOT_REFUNDED}`;
 
 /** Who owes whom: positive = she owes you */
 export async function sharedBalance(db, partner) {
@@ -184,7 +205,6 @@ export async function addEntry(db, body) {
   const partner = await partnerOf(db);
   if (!partner) throw bad('Set up your partner in Settings first');
   const e = entryFrom(body);
-  if (e.date < partner.since) throw bad(`That's before you started tracking (${partner.since})`);
   const entry = crypto.randomUUID();
   const now = nowIso();
   const insert = `INSERT INTO transactions (id, account_id, item_id, date, name, merchant, amount, category, pending, user_category,

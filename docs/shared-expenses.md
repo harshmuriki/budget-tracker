@@ -30,8 +30,8 @@ Add a category **`Shared`** to `CATEGORIES` and `NON_SPEND` (`src/categories.js`
 ### 1. Partner settings (`src/db.js` settings, Settings page)
 - Settings keys:
   - `partnerName`: the name the app shows, e.g. "Jane".
-  - `partnerZelleNames`: the name(s) as they appear in Zelle descriptions, e.g. "JANE DOE", comma-separated. These are matched against `p2pOf(t).who` (`src/categories.js`).
-  - `partnerSince`: the start date. Nothing before it counts.
+  - `partnerZelleNames`: the name(s) as they appear in Zelle descriptions, e.g. "JANE DOE", comma-separated. These are matched against `p2pOf(t).who` (`src/categories.js`) in any word order: both sides become a sorted set of lowercase words, so "CHHABRA JANE" matches "Jane Chhabra".
+  - `partnerSince`: the start date. It only limits which Zelles settle up on their own; shared charges, "she paid" entries and Zelles you settle by hand count whatever their date.
 - All of these live in the database, not the code, since the repo is public.
 - A "Shared with partner" section in Settings, next to the existing label settings in `public/app.js`, holds the name, the Zelle name(s), the start date and a "Stop tracking" option.
 
@@ -58,12 +58,13 @@ Add a category **`Shared`** to `CATEGORIES` and `NON_SPEND` (`src/categories.js`
 ### 4. Automatic settle-up (`src/sync.js` insert path, `src/shared.js`)
 - After `categorize` on insert: if a partner is set up, `t.date >= partnerSince`, the row isn't `user_category`, and `p2pOf(t)?.who` matches one of `partnerZelleNames` (case-insensitive), set the category to `Shared`. This works in both directions.
 - When the partner settings are saved, run a one-time backfill that applies the same rule to existing rows from `partnerSince` on, skipping `user_category=1` rows.
-- **Undo** on a settled Zelle's sheet ("Not a settle-up") uses the normal category change. That sets `user_category=1`, so the rule never touches it again.
+- **Undo** on a settled Zelle's sheet ("Not a settle-up") uses the normal category change. That sets `user_category=1`, so the rule never touches it again. "Settle up with Jane" on any Zelle's sheet (not just name matches) undoes that, again with `user_category=1`.
+- Plain `Shared` is only for Zelles: the API refuses it on a whole charge ("Use Shared with Jane"), and the category grid hides it there. An entry's "your share" row only takes spending categories.
 - A Zelle that is a Shared settlement can't also "Pays back…" a charge. Hide the button for it.
 
 ### 5. Balance and history (`GET /api/shared`, Overview card, `/shared` view)
 - **`GET /api/shared`** returns `{ name, since, balance, items }`:
-  - `balance` is `SUM(amount)` of `category='Shared'` rows with `date >= since`, using the index on `t.date`.
+  - `balance` is `SUM(amount)` of `category='Shared'` rows: auto-settled Zelles from `since` on, everything else whatever its date. The partial index `tx_shared` keeps the read to Shared rows.
   - `items` is the latest 100 rows of: her pieces of shared charges (with the parent charge's merchant), "she paid" entries, and settlement Zelles. Each item has date, description, kind (shared charge / she paid / settle-up) and amount.
 - **Overview** (`GET /api/overview` adds `shared: { name, balance }` when a partner is set up) shows a small card: "Jane owes you $170", "You owe Jane $40" or "All square".
 - **`/shared` view** (URL route in `public/app.js`) shows the balance at the top, a **"Jane paid…"** button that opens the form from step 3, and the history list. Tapping a row opens that transaction's sheet.
@@ -102,7 +103,7 @@ Add a category **`Shared`** to `CATEGORIES` and `NON_SPEND` (`src/categories.js`
 - **Changing `partnerSince` or the Zelle names:** re-run the backfill for rows that aren't `user_category`, and move earlier auto-settled rows back to their normal category (rerun `categorize`).
 - **Stop tracking:** clears the settings and puts auto-settled Zelles back to their normal category. Shared pieces and "she paid" entries stay until you remove them, so nothing silently changes your totals. The virtual account is hidden.
 - **A charge split with her that she then refunds through the merchant:** the refund pair drops out, and her piece with it, through `NOT_REFUNDED` and the split-parent check.
-- **D1 reads:** the balance query is limited to `date >= since` and uses the `tx_date` index, and the history is capped at 100 rows. Check both with EXPLAIN QUERY PLAN.
+- **D1 reads:** the balance query reads only Shared rows through the partial index `tx_shared`, and the history is capped at 100 rows. Check both with EXPLAIN QUERY PLAN.
 
 ## Verification (staging first; production only on your say-so)
 1. Deploy to `margin-staging`. Set the partner (name, the Zelle name of a sender who appears in staging data, a start date).
