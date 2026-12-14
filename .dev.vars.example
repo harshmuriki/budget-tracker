@@ -8,6 +8,8 @@ APP_PASSWORD=choose-a-long-password
 # Optional, for Which card? (ranks your cards for a purchase; a fraction of a cent per question):
 # OPENAI_API_KEY=sk-xxx
 # OPENAI_MODEL=gpt-6-luna   (perk lookups only; ranking always uses the Decisions API)
+# Optional, lets Claude Code use the API (a fixed list of routes) even with Pocket ID on; 32+ random characters:
+# AGENT_TOKEN=xxx
 # Optional, sign in with Pocket ID instead of APP_PASSWORD
 # (register http://127.0.0.1:8787/auth/callback as a callback URL on the Pocket ID client):
 # OIDC_ISSUER=https://id.example.com
