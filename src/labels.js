@@ -1,11 +1,15 @@
 // Trip and event labels ("Denver trip", Mar 3-9). A label tags the spending in its dates on its own; you check
 // the list and take it off anything that doesn't belong, or add it to something by hand. One label per transaction.
-import { all, first, nowIso, NOT_REFUNDED, NOT_SPLIT } from './db.js';
+import { all, first, nowIso, NOT_REFUNDED } from './db.js';
 import { recurring } from './insights.js';
 import { followSplits } from './split.js';
 import { NON_SPEND_SQL } from './categories.js';
 
 const OPEN_END = '9999-12-31'; // a label with no end date runs on until you give it one
+// Fixed costs a trip doesn't change: labels never take them on their own (you can still add them by hand)
+const NEVER_AUTO = ['Bills & Utilities', 'Housing', 'Loans'].map((c) => `'${c}'`).join(', ');
+// the day n days after YYYY-MM-DD s (n < 0: before)
+const addDays = (s, n) => new Date(Date.parse(`${s}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 // a real calendar day (not 2026-02-30)
 const isDate = (s) => {
   if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
@@ -29,9 +33,11 @@ async function regulars(env) {
 
 /**
  * Tags each label's untagged spending in its dates (by t.date), optionally only within from..to: charges and
- * partial refunds on visible cards and bank accounts, not Income, Transfers (card payments) or Shared, not regular
- * merchants, not what your partner paid (src/shared.js; you can add those by hand), and not anything you took this label off. Labels go oldest first, so when two share days the
- * older one keeps them. Reads only the label's dates (tx_date index).
+ * partial refunds on visible cards and bank accounts, not Income, Transfers (card payments) or Shared, not bills,
+ * rent or loans, not regular merchants, not what your partner paid (src/shared.js; you can add those by hand),
+ * and not anything you took this label off. When two labels share days the older one (lower id) keeps them: a
+ * label also takes rows a newer label tagged on its own (never ones tagged by hand). Reads only the label's
+ * dates (tx_date index).
  */
 export async function tagLabels(env, labels, { from, to } = {}) {
   if (!labels.length) return;
@@ -44,16 +50,16 @@ export async function tagLabels(env, labels, { from, to } = {}) {
     if (lo > hi) continue;
     const rows = await all(db,
       `SELECT t.id, t.merchant FROM transactions t JOIN accounts a ON a.account_id = t.account_id
-       WHERE t.date >= ? AND t.date <= ? AND t.label_id IS NULL AND a.hidden = 0 AND a.type IN ('credit','depository')
-         AND t.category NOT IN (${NON_SPEND_SQL}) AND t.account_id <> 'partner' AND t.paid_for IS NULL AND t.funds IS NULL AND t.payback_of IS NULL
+       WHERE t.date >= ? AND t.date <= ? AND (t.label_id IS NULL OR (t.label_manual = 0 AND t.label_id > ?)) AND a.hidden = 0 AND a.type IN ('credit','depository')
+         AND t.category NOT IN (${NON_SPEND_SQL}, ${NEVER_AUTO}) AND t.account_id <> 'partner' AND t.paid_for IS NULL AND t.funds IS NULL AND t.payback_of IS NULL
          AND t.split_of IS NULL -- a split charge is tagged as one; its pieces follow it
          AND NOT (t.amount < 0 AND a.type = 'depository') -- money people send you (a roommate's rent) isn't trip spending
-         AND NOT EXISTS (SELECT 1 FROM label_removed r WHERE r.label_id = ? AND r.tx_id = t.id)`, lo, hi, l.id);
+         AND NOT EXISTS (SELECT 1 FROM label_removed r WHERE r.label_id = ? AND r.tx_id = t.id)`, lo, hi, l.id, l.id);
     const ids = rows.filter((r) => !regular.has((r.merchant || '').toLowerCase().trim())).map((r) => r.id);
     for (let i = 0; i < ids.length; i += 90) {
       const part = ids.slice(i, i + 90);
       stmts.push(db.prepare(`UPDATE transactions SET label_id = ?, label_manual = 0
-        WHERE label_id IS NULL AND id IN (${part.map(() => '?').join(',')})`).bind(l.id, ...part));
+        WHERE (label_id IS NULL OR (label_manual = 0 AND label_id > ?)) AND id IN (${part.map(() => '?').join(',')})`).bind(l.id, l.id, ...part));
     }
   }
   stmts.push(...followLabels(db));
@@ -77,13 +83,30 @@ export async function tagNewRows(env, dates) {
 }
 
 /**
+ * Days label `id` gave up (it was on start..end, now on its new dates, or none when deleted) go to the other
+ * labels that cover them. Reads nothing when no other label touches those days.
+ */
+async function retagFreed(env, id, start, end, now) {
+  const wins = !now ? [[start, end]] : [
+    ...(now.start > start ? [[start, now.start <= end ? addDays(now.start, -1) : end]] : []),
+    ...(now.end < end ? [[now.end >= start ? addDays(now.end, 1) : start, end]] : []),
+  ];
+  for (const [from, to] of wins) {
+    const others = await all(env.DB, 'SELECT id, start_date, end_date FROM labels WHERE id <> ? AND start_date <= ? AND COALESCE(end_date, ?) >= ?',
+      id, to, OPEN_END, from);
+    await tagLabels(env, others, { from, to });
+  }
+}
+
+/**
  * Every label with how many transactions it has and their net total (refunds netted), newest first. Shared rows
- * (your partner's share of a charge) aren't yours, so they're left out: the total is what the trip cost you.
+ * (your partner's share of a charge) aren't yours, so they're left out: the total is what the trip cost you. The
+ * count is of the same rows as the total (a refunded charge and its refund cancel out), as Activity counts them.
  */
 export function listLabels(db) {
   return all(db, `SELECT l.id, l.name, l.start_date, l.end_date, l.exclude,
       (SELECT COUNT(*) FROM transactions t JOIN accounts a ON a.account_id = t.account_id
-        WHERE t.label_id = l.id AND a.hidden = 0 AND t.paid_for IS NULL AND t.refund_of IS NULL AND ${NOT_SPLIT} AND t.category <> 'Shared') AS n,
+        WHERE t.label_id = l.id AND a.hidden = 0 AND t.paid_for IS NULL AND ${NOT_REFUNDED} AND t.category <> 'Shared') AS n,
       (SELECT ROUND(COALESCE(SUM(t.amount), 0), 2) FROM transactions t JOIN accounts a ON a.account_id = t.account_id
         WHERE t.label_id = l.id AND a.hidden = 0 AND t.paid_for IS NULL AND ${NOT_REFUNDED} AND t.category <> 'Shared') AS total
     FROM labels l ORDER BY l.start_date DESC, l.id DESC`);
@@ -92,7 +115,7 @@ export function listLabels(db) {
 /**
  * Create (id null) or change a label: { name, start_date, end_date (null = still going), exclude }.
  * New dates tag what's now in range; narrowed dates take the label off auto-tagged rows now outside it
- * (ones you tagged by hand keep it).
+ * (ones you tagged by hand keep it), and other labels covering those days take them.
  */
 export async function saveLabel(env, id, body) {
   const db = env.DB;
@@ -123,16 +146,20 @@ export async function saveLabel(env, id, body) {
     labelId = r.meta.last_row_id;
   }
   if (!old || old.start_date !== start || old.end_date !== end) await tagLabels(env, [{ id: labelId, start_date: start, end_date: end }]);
+  if (old) await retagFreed(env, id, old.start_date, old.end_date || OPEN_END, { start, end: end || OPEN_END });
   return (await listLabels(db)).find((l) => l.id === labelId);
 }
 
-/** Delete a label: its transactions go back to having none */
-export async function deleteLabel(db, id) {
+/** Delete a label: its transactions go back to having none, or to another label that covers their days */
+export async function deleteLabel(env, id) {
+  const db = env.DB;
+  const old = await first(db, 'SELECT start_date, end_date FROM labels WHERE id = ?', id);
   await db.batch([
     db.prepare('UPDATE transactions SET label_id = NULL, label_manual = 0 WHERE label_id = ?').bind(id),
     db.prepare('DELETE FROM label_removed WHERE label_id = ?').bind(id),
     db.prepare('DELETE FROM labels WHERE id = ?').bind(id),
   ]);
+  if (old) await retagFreed(env, id, old.start_date, old.end_date || OPEN_END);
 }
 
 /**

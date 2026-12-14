@@ -195,7 +195,7 @@ route('GET', '/api/transactions/summary', async (env, req, url) => {
                  ${base} GROUP BY ${COUNT_DATE} ORDER BY ${COUNT_DATE}`, ...args),
     all(env.DB, `SELECT t.category, ROUND(SUM(t.amount), 2) AS spent ${base} AND ${out} GROUP BY t.category ORDER BY spent DESC`, ...args),
     first(env.DB, `SELECT MIN(t.date) AS first, MAX(t.date) AS last, MIN(${COUNT_DATE}) AS countFirst, MAX(${COUNT_DATE}) AS countLast,
-                   COUNT(*) AS n, ROUND(COALESCE(SUM(${net}), 0), 2) AS net ${base}`, ...args),
+                   ${hasLabel && !hasCategory ? "SUM(t.category <> 'Shared')" : 'COUNT(*)'} AS n, ROUND(COALESCE(SUM(${net}), 0), 2) AS net ${base}`, ...args),
   ]);
   // the bars go by the month each row counts in, so the range covers those dates (a charge moved
   // to next month still gets its bar)
@@ -247,6 +247,11 @@ route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
     const others = `LOWER(merchant)=LOWER(?) AND payback_of IS NULL AND split_of IS NULL AND is_split IS NOT 1 AND shared_entry IS NULL`;
     stmts.push(env.DB.prepare(`UPDATE transactions SET category=?, user_category=1 WHERE ${others}`).bind(category, tx.merchant));
     updated = (await first(env.DB, `SELECT COUNT(*) AS n FROM transactions WHERE ${others}`, tx.merchant)).n;
+  }
+  // now Income or a Transfer: off any label it took on its own, as the next sync would (tagNewRows)
+  if (NON_SPEND.includes(category)) {
+    stmts.push(env.DB.prepare(`UPDATE transactions SET label_id = NULL
+      WHERE label_id IS NOT NULL AND label_manual = 0 AND category IN (${NON_SPEND_SQL}) AND split_of IS NULL`), ...followLabels(env.DB));
   }
   await env.DB.batch([...stmts, ...paybackStatements(env.DB)]);
   return { ok: true, updated };
@@ -453,7 +458,7 @@ route('GET', '/api/labels', (env) => listLabels(env.DB));
 route('POST', '/api/labels', async (env, req) => saveLabel(env, null, await req.json()));
 route('PATCH', '/api/labels/:id', async (env, req, url, params) => saveLabel(env, labelIdOf(params.id), await req.json()));
 route('DELETE', '/api/labels/:id', async (env, req, url, params) => {
-  await deleteLabel(env.DB, labelIdOf(params.id));
+  await deleteLabel(env, labelIdOf(params.id));
   return { ok: true };
 });
 

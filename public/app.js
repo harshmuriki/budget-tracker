@@ -1423,7 +1423,7 @@ async function renderActivity(params) {
     document.getElementById('labelbtn').onclick = (e) => openMenu(e.currentTarget, {
       title: 'Filter by label', selected: state.label,
       options: [{ value: '', label: 'All labels', lead: icon('tag', 'lead') },
-        ...(labels.length ? ['sep', ...labels.map((l) => ({ value: String(l.id), label: `${l.name} · ${labelRange(l)}` }))] : []), 'sep',
+        ...(labels.length ? ['sep', ...labels.map((l) => ({ value: String(l.id), label: l.name, sub: `· ${labelRange(l)}` }))] : []), 'sep',
         { value: 'new', label: 'New label…', lead: icon('plus', 'lead') },
         ...(labels.length ? [{ value: 'manage', label: 'Manage labels…', lead: icon('settings', 'lead') }] : [])],
       onPick: (v) => {
@@ -1643,7 +1643,7 @@ function openLabels(labels, onChange) {
 }
 const labelRow = (l) => `<button type="button" class="row" data-label="${l.id}">${icon('tag', 'lead')}
   <span class="grow"><span class="ellipsis" style="display:block">${esc(l.name)}</span>
-    <span class="meta">${esc(labelRange(l))} · ${l.n} transaction${l.n === 1 ? '' : 's'}${l.exclude ? ' · kept out of budgets' : ''}</span></span>
+    <span class="meta ellipsis" style="display:block">${esc(labelRange(l))} · ${l.n} transaction${l.n === 1 ? '' : 's'}${l.exclude ? ' · kept out of budgets' : ''}</span></span>
   <span class="num">${fmt(l.total)}</span>${icon('right', 'chev')}</button>`;
 
 /** Make a label (l null) or change or delete one. onChange gets the saved label, or 'deleted'. */
@@ -1789,7 +1789,8 @@ function pickRange(onApply) {
 function openMenu(btn, { title, options, selected, onPick }) {
   const option = (o) => (o === 'sep' ? '<div class="menu-sep" role="separator"></div>'
     : `<button type="button" role="option" data-v="${esc(o.value)}" aria-selected="${selected === o.value}">
-      ${o.lead || ''}<span class="grow ellipsis">${esc(o.label)}</span>${selected === o.value ? icon('check', 'tick') : ''}</button>`);
+      ${o.lead || ''}${o.sub ? `<span class="grow menu-two"><span class="ellipsis">${esc(o.label)}</span><span class="menu-sub">${esc(o.sub)}</span></span>`
+        : `<span class="grow ellipsis">${esc(o.label)}</span>`}${selected === o.value ? icon('check', 'tick') : ''}</button>`);
   const list = `<div class="menu-list" role="listbox" aria-label="${esc(title)}">${options.map(option).join('')}</div>`;
 
   const wire = (root, close) => {

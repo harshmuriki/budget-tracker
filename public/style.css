@@ -376,6 +376,7 @@ aside#side { display: none; }
 .label-list .row + .row { border-top: 1px solid var(--line); }
 .label-list .row:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
 .label-list .grow { flex: 1; min-width: 0; }
+.label-list .num, .rows .row[data-label] .num { flex: none; }
 .label-list .lead, .rows .row .lead { color: var(--ink-3); flex: none; }
 .label-list .chev, .rows .row[data-label] .chev { color: var(--ink-3); width: 18px; height: 18px; flex: none; }
 .label-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -650,6 +651,9 @@ input:focus, select:focus { outline: none; border-color: var(--accent); box-shad
 .menu-list .dot { width: 10px; height: 10px; margin: 0 3px; }
 .menu-list .lead { color: var(--ink-3); }
 .menu-list .tick { width: 16px; height: 16px; color: var(--accent); }
+.menu-two { display: flex; flex: 1; gap: 4px; min-width: 0; }
+.menu-two .ellipsis { min-width: 0; }
+.menu-sub { flex-shrink: 0; color: var(--ink-3); }
 .menu-sep { height: 1px; background: var(--line); margin: 6px 4px; }
 /* iPhone sheet version: bigger touch rows */
 .menu-list.touch { margin-top: 12px; }
