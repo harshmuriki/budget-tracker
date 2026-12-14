@@ -1306,7 +1306,8 @@ async function renderActivity(params) {
   const catLead = !state.cat ? icon('filter', 'lead') : set ? `<span class="dot" style="background:${set.color}"></span>` : dot(state.cat);
 
   $app.innerHTML = `
-    ${merchant ? pageHead(nice(merchant), { back: ['Activity', '/activity'] }) : pageHead('Activity')}
+    ${(() => { const right = '<button type="button" class="btn quiet" id="selbtn">Select</button>';
+      return merchant ? pageHead(nice(merchant), { back: ['Activity', '/activity'], right }) : pageHead('Activity', { right }); })()}
     <div class="filters ${merchant ? '' : 'compact'}">
       ${merchant ? '' : `<label class="search">${icon('search')}<input id="q" type="search" placeholder="Search" value="${esc(state.q)}" aria-label="Search merchants"></label>
       <button type="button" class="filters-toggle ${activeCount ? 'is-set' : ''}" id="filtersbtn" aria-haspopup="dialog" aria-label="Filters${activeCount ? `, ${activeCount} on` : ''}">${icon('filter')}${activeCount ? `<span class="badge">${activeCount}</span>` : ''}</button>`}
@@ -1329,7 +1330,13 @@ async function renderActivity(params) {
     </div>
     ${lab ? '<section class="card card-pad label-sum fade-in" id="labelsum" aria-live="polite"></section>' : ''}
     <section class="card act-sum tint-accent fade-in" id="summary" aria-live="polite"></section>
-    <div id="list" class="fade-in"></div><div id="more" style="margin-top:16px"></div>`;
+    <div id="list" class="fade-in"></div><div id="more" style="margin-top:16px"></div>
+    <div class="sticky-save bulk-bar" id="bulkbar" hidden>
+      <div class="bulk-top"><span class="small" id="bulkcount" aria-live="polite">Tap transactions to pick them</span>
+        <button type="button" class="btn quiet" id="bulkall">All shown</button><button type="button" class="btn quiet" id="bulkdone">Done</button></div>
+      <div class="bulk-acts"><button type="button" class="btn secondary" id="bulkcat" disabled>${icon('filter')}Category</button>
+        <button type="button" class="btn secondary" id="bulklabel" disabled>${icon('tag')}Label</button>
+        <button type="button" class="btn secondary" id="bulksplit" disabled>Split…</button></div></div>`;
 
   // Summary card: totals, a bar chart over the range, and the split by category.
   // Clicking a bar narrows the dates to that day, week or month; clicking a category narrows the filter.
@@ -1376,7 +1383,7 @@ async function renderActivity(params) {
   const load = async (reset) => {
     const list = document.getElementById('list');
     const seq = ++loadSeq;
-    if (reset) { offset = 0; rowsById = {}; lastDate = ''; list.innerHTML = ''; }
+    if (reset) { offset = 0; rowsById = {}; lastDate = ''; list.innerHTML = ''; picked.clear(); paintPicked(); }
     const qs = filterQuery();
     qs.set('limit', 60); qs.set('offset', offset); qs.set('sort', state.sort);
     // the summary says which years are in view, so the list waits for it (both load at once)
@@ -1399,6 +1406,7 @@ async function renderActivity(params) {
     flush();
     if (!byDate && html && !reset) html = html.replace('<section class="card">', '<section class="card" style="margin-top:12px">');
     list.insertAdjacentHTML('beforeend', html);
+    if (selecting) list.querySelectorAll('[data-id]').forEach((b) => b.setAttribute('aria-pressed', String(picked.has(b.dataset.id))));
     document.getElementById('more').innerHTML = hasMore ? '<button class="btn secondary full" id="loadmore">Load more</button>' : '';
     if (hasMore) document.getElementById('loadmore').onclick = () => load(false);
   };
@@ -1410,9 +1418,69 @@ async function renderActivity(params) {
     if (next !== location.pathname + location.search) history.pushState(null, '', next);
     route();
   };
+  // Select: pick several transactions (or all shown) and change their category, label or split at once.
+  // Each one goes through its own route, so the rules for split pieces, linked Zelles and labels still apply.
+  let selecting = false;
+  const picked = new Set();
+  const paintPicked = () => {
+    const n = picked.size;
+    const count = document.getElementById('bulkcount');
+    if (!count) return;
+    count.textContent = n ? `${n} selected` : 'Tap transactions to pick them';
+    ['bulkcat', 'bulklabel', 'bulksplit'].forEach((id) => (document.getElementById(id).disabled = !n));
+  };
+  const setSelecting = (on) => {
+    selecting = on; picked.clear();
+    const list = document.getElementById('list');
+    list.classList.toggle('selecting', on);
+    list.querySelectorAll('[data-id]').forEach((b) => (on ? b.setAttribute('aria-pressed', 'false') : b.removeAttribute('aria-pressed')));
+    document.getElementById('bulkbar').hidden = !on;
+    document.getElementById('selbtn').style.display = on ? 'none' : ''; // .btn's display beats [hidden]
+    paintPicked();
+  };
+  document.getElementById('selbtn').onclick = () => setSelecting(true);
+  document.getElementById('bulkdone').onclick = () => setSelecting(false);
+  document.getElementById('bulkall').onclick = () => {
+    document.querySelectorAll('#list [data-id]').forEach((b) => { picked.add(b.dataset.id); b.setAttribute('aria-pressed', 'true'); });
+    paintPicked();
+  };
+  // one request per transaction, in order; what can't change is skipped and named in the toast
+  const runBulk = async (verb, call) => {
+    const ids = [...picked];
+    let done = 0;
+    const skipped = [];
+    toast(`${verb} ${ids.length}…`);
+    for (const id of ids) {
+      try { await call(id); done++; } catch (e) { skipped.push(`${nice(rowsById[id]?.merchant || rowsById[id]?.name || 'One')}: ${e.message}`); }
+    }
+    toast(skipped.length ? `${done} changed, ${skipped.length} skipped. ${skipped[0]}` : `${done} changed`);
+    setSelecting(false);
+    load(true);
+  };
+  const enc = encodeURIComponent;
+  document.getElementById('bulkcat').onclick = (e) => openMenu(e.currentTarget, {
+    title: `Category for ${picked.size}`, selected: '',
+    options: all.map((c) => ({ value: c, label: c, lead: dot(c) })),
+    onPick: (c) => runBulk('Changing', (id) => api(`/api/transactions/${enc(id)}`, { method: 'PATCH', body: { category: c } })),
+  });
+  document.getElementById('bulklabel').onclick = (e) => openMenu(e.currentTarget, {
+    title: `Label for ${picked.size}`, selected: '',
+    options: [...labels.map((l) => ({ value: String(l.id), label: l.name, sub: `· ${labelRange(l)}`, lead: icon('tag', 'lead') })),
+      ...(labels.length ? ['sep'] : []), { value: 'none', label: 'Remove label', lead: icon('x', 'lead') }],
+    onPick: (v) => runBulk(v === 'none' ? 'Removing from' : 'Labeling', (id) => (v === 'none'
+      ? api(`/api/transactions/${enc(id)}/label`, { method: 'DELETE' })
+      : api(`/api/transactions/${enc(id)}/label`, { method: 'PUT', body: { label_id: Number(v) } }))),
+  });
+  document.getElementById('bulksplit').onclick = () => bulkSplit(picked.size, all, (pieces) =>
+    runBulk('Splitting', (id) => api(`/api/transactions/${enc(id)}/split`, { method: 'PUT', body: { pieces } })));
   document.getElementById('list').onclick = (e) => {
     const b = e.target.closest('[data-id]');
-    if (b) editTx(rowsById[b.dataset.id], all, () => load(true));
+    if (!b) return;
+    if (!selecting) return editTx(rowsById[b.dataset.id], all, () => load(true));
+    const on = !picked.has(b.dataset.id);
+    if (on) picked.add(b.dataset.id); else picked.delete(b.dataset.id);
+    b.setAttribute('aria-pressed', String(on));
+    paintPicked();
   };
   if (!merchant) {
     document.getElementById('catbtn').onclick = (e) => openMenu(e.currentTarget, {
@@ -2089,6 +2157,48 @@ function labelPicks(box, date, startLabel, onPick) {
       box.querySelectorAll('[data-l]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
     }));
   }).catch(() => {});
+}
+
+/**
+ * Split several charges the same way, by percent: each piece takes its share of every charge,
+ * and what's left stays in each charge's own category.
+ */
+function bulkSplit(n, cats, onSplit) {
+  const pick = cats.filter((c) => !['Income', 'Transfer', SHARED].includes(c));
+  const pieces = partner ? [{ category: SHARED, pct: 50 }] : [{ category: pick[0], pct: 50 }];
+  const choices = [...(partner ? [SHARED] : []), ...pick];
+  let editing = null;
+  const s = openSheet(`<div class="sheet-head"><div class="grow"><div class="title">Split ${n} by percent</div>
+      <div class="meta">Each charge is split the same way; the rest stays in its own category</div></div></div>
+    <div class="rows sheet-rows" id="bpieces"></div>
+    <button type="button" class="btn quiet" id="baddp" style="margin:8px 0 16px">${icon('plus')}Add a piece</button>
+    <div class="meta neg" id="berr" style="margin-bottom:12px" hidden></div>
+    <div style="display:flex;gap:8px"><button class="btn secondary" id="bcancel" style="flex:1">Cancel</button><button class="btn" id="bsplit" style="flex:2">Split ${n}</button></div>`);
+  const box = s.querySelector('#bpieces');
+  const err = s.querySelector('#berr');
+  const draw = () => {
+    box.innerHTML = pieces.map((p, i) => `<div><button type="button" class="filter-btn grow" data-pc="${i}" aria-haspopup="listbox">${dot(p.category)}<span class="ellipsis">${esc(p.category)}</span>${icon('chevron', 'chev')}</button>
+      <span class="money-wrap pct-wrap"><input data-pp="${i}" inputmode="decimal" value="${p.pct}" aria-label="Percent to ${esc(p.category)}"><span aria-hidden="true">%</span></span>
+      ${pieces.length > 1 ? `<button type="button" class="icon-btn" data-px="${i}" aria-label="Remove this piece">${icon('x')}</button>` : ''}</div>
+      ${editing === i ? `<div class="bulk-cats"><div class="cat-grid">${choices.map((c) => `<button type="button" data-c="${esc(c)}" class="${c === p.category ? 'on' : ''}">${dot(c)}<span class="ellipsis">${esc(c === SHARED ? `Shared with ${partner.name}` : c)}</span></button>`).join('')}</div></div>` : ''}`).join('');
+    // a menu would replace this sheet on a phone, so the categories open right under the piece
+    box.querySelectorAll('[data-pc]').forEach((b) => (b.onclick = () => { editing = editing === Number(b.dataset.pc) ? null : Number(b.dataset.pc); draw(); }));
+    box.querySelectorAll('[data-c]').forEach((b) => (b.onclick = () => { pieces[editing].category = b.dataset.c; editing = null; draw(); }));
+    box.querySelectorAll('[data-pp]').forEach((i) => (i.oninput = () => (pieces[i.dataset.pp].pct = i.value.trim())));
+    box.querySelectorAll('[data-px]').forEach((b) => (b.onclick = () => { pieces.splice(Number(b.dataset.px), 1); editing = null; draw(); }));
+  };
+  draw();
+  s.querySelector('#baddp').onclick = () => { pieces.push({ category: pick[0], pct: 10 }); draw(); };
+  s.querySelector('#bcancel').onclick = closeSheet;
+  s.querySelector('#bsplit').onclick = () => {
+    const bad = pieces.find((p) => !/^\d+(\.\d+)?$/.test(String(p.pct)) || !(Number(p.pct) > 0));
+    const total = pieces.reduce((t, p) => t + Number(p.pct || 0), 0);
+    const msg = bad ? 'Each piece needs a percent above 0' : total >= 100 ? 'The pieces must add up to less than 100%, so some stays in each charge\'s own category' : '';
+    err.hidden = !msg; err.textContent = msg;
+    if (msg) return;
+    closeSheet();
+    onSplit(pieces.map((p) => ({ category: p.category, pct: Number(p.pct) })));
+  };
 }
 
 // ================= split: one charge across categories =================
