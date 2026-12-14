@@ -29,7 +29,7 @@ export const GROUPS = [
   { key: 'Getting around', bucket: 'Living', color: '#4f8fbf', cats: ['Transport', 'Travel'] },
   { key: 'Car', bucket: 'Living', color: '#d06a3c', cats: ['Car'] }, // gas, parking, tolls, service (insurance is a bill)
   { key: 'Fun', bucket: 'Living', color: '#8c74c9', cats: ['Entertainment'] },
-  { key: 'People', bucket: 'Living', color: '#4f9e8f', cats: ['Zelle & Venmo'] },
+  { key: 'People', bucket: 'Living', color: '#4f9e8f', cats: ['Zelle & Venmo'], overview: false }, // still counts; no row on the Overview
   { key: 'Everything else', bucket: 'Living', color: '#8d8d8d', cats: ['Health', 'Personal Care', 'Education', 'Services', 'Gifts & Charity', 'Fees', 'Other'] },
 ];
 export const BUDGET_KEYS = BUCKETS.map((b) => `bucket:${b.key}`);

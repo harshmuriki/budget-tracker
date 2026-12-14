@@ -699,7 +699,7 @@ function budgetBlock(b, ov) {
   const cats = groups.flatMap((g) => g.cats);
   const kids = b.key === 'Bills'
     ? cats.filter((c) => c.limit || c.spent).map((c) => ({ key: c.category, color: catColor(c.category), spent: c.spent, limit: c.limit, filter: c.category })).sort((a, b) => b.spent - a.spent || (b.limit || 0) - (a.limit || 0))
-    : groups.filter((g) => g.limit || g.spent).map((g) => ({ ...g, filter: `group:${g.key}` }));
+    : groups.filter((g) => g.overview !== false && (g.limit || g.spent)).map((g) => ({ ...g, filter: `group:${g.key}` }));
   const left = b.limit - b.spent;
   const pct = Math.max(0, Math.round((b.spent / b.limit) * 100));
   // Everything links to Activity for this month: the block to the whole budget, each row to its group or category
@@ -890,7 +890,7 @@ async function renderOverview() {
   const broken = ov.items.filter((i) => i.status !== 'ok');
   // Each budget (Bills, Living) is a parent block; what it covers is nested underneath
   const budgeted = ov.buckets.filter((b) => b.limit);
-  const other = ov.groups.filter((g) => g.spent > 0 && !budgeted.some((b) => b.key === g.bucket));
+  const other = ov.groups.filter((g) => g.overview !== false && g.spent > 0 && !budgeted.some((b) => b.key === g.bucket));
   const today = todayStr();
   const in30 = new Date(Date.now() + 30 * 864e5).toLocaleDateString('en-CA');
   const soon = rec.items.filter((r) => r.nextDate && r.nextDate >= today && r.nextDate <= in30).sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1)).slice(0, 5);

@@ -135,7 +135,7 @@ export function budgetModel(byCat, limits = {}, averages = {}) {
       .sort(bySpent);
     const hasLimit = limits[`bucket:${g.bucket}`] > 0;
     return {
-      key: g.key, bucket: g.bucket, color: g.color, members: g.cats, cats,
+      key: g.key, bucket: g.bucket, color: g.color, members: g.cats, cats, overview: g.overview !== false,
       spent: round(cats.reduce((s, c) => s + c.spent, 0)),
       limit: hasLimit ? round(cats.reduce((s, c) => s + (c.limit || 0), 0)) : null,
       average: round(cats.reduce((s, c) => s + c.average, 0)),
