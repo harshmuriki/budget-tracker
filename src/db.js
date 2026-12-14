@@ -45,6 +45,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS category_colors (category TEXT PRIMARY KEY, color TEXT NOT NULL)`,
   // Merchants you marked "Not recurring": the Recurring page never lists them
   `CREATE TABLE IF NOT EXISTS recurring_hidden (merchant TEXT PRIMARY KEY COLLATE NOCASE, hidden_at TEXT)`,
+  // Merchants you marked recurring by hand (a bill too irregular or too new to be found): listed as monthly
+  `CREATE TABLE IF NOT EXISTS recurring_pinned (merchant TEXT PRIMARY KEY COLLATE NOCASE, pinned_at TEXT)`,
   // Plaid's own recurring-charge streams (/transactions/recurring/get), outflows only; replaced per item on refresh
   `CREATE TABLE IF NOT EXISTS plaid_streams (
     stream_id TEXT PRIMARY KEY, item_id TEXT, account_id TEXT, merchant TEXT, frequency TEXT, avg_amount REAL, last_amount REAL,
