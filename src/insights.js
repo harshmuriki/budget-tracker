@@ -135,7 +135,7 @@ export function budgetModel(byCat, limits = {}, averages = {}) {
       .sort(bySpent);
     const hasLimit = limits[`bucket:${g.bucket}`] > 0;
     return {
-      key: g.key, bucket: g.bucket, color: g.color, members: g.cats, cats,
+      key: g.key, bucket: g.bucket, color: g.color, members: g.cats, cats, overview: g.overview !== false,
       spent: round(cats.reduce((s, c) => s + c.spent, 0)),
       limit: hasLimit ? round(cats.reduce((s, c) => s + (c.limit || 0), 0)) : null,
       average: round(cats.reduce((s, c) => s + c.average, 0)),
@@ -199,6 +199,8 @@ export async function recurring(env) {
   // merchants you marked "Not recurring"
   const hiddenRows = await all(db, 'SELECT merchant FROM recurring_hidden ORDER BY merchant COLLATE NOCASE');
   const hidden = new Set(hiddenRows.map((h) => h.merchant.toLowerCase().trim()));
+  const pinnedRows = await all(db, 'SELECT merchant FROM recurring_pinned');
+  const pinned = new Set(pinnedRows.map((h) => h.merchant.toLowerCase().trim()));
 
   const out = [];
   // 1) Plaid's own recurring streams come first: it sees far more history than we do, so it rarely
@@ -237,7 +239,24 @@ export async function recurring(env) {
     (groups[key] ||= []).push(r);
   }
 
-  for (const list of Object.values(groups)) {
+  for (const [key, list] of Object.entries(groups)) {
+    // Marked recurring by hand: monthly, the amount the median of its last three bills (same-day payments add up)
+    if (pinned.has(key)) {
+      const days = [];
+      for (const r of list) {
+        const d = days[days.length - 1];
+        if (d && d.date === r.date) d.amount = round(d.amount + r.amount); else days.push({ ...r });
+      }
+      const last = days[days.length - 1];
+      const amount = round(median(days.slice(-3).map((c) => c.amount)));
+      out.push({
+        merchant: last.merchant, category: last.category, logo: list.find((r) => r.logo)?.logo || null, tile_color: list.find((r) => r.tile_color)?.tile_color || null, icon: list.find((r) => r.icon)?.icon || null,
+        account: last.account, mask: last.mask, account_type: last.account_type, account_color: last.account_color,
+        cadence: 'monthly', amount, variable: days.length > 1 && days.some((c) => Math.abs(c.amount - amount) >= 0.01), monthly: amount, lastDate: last.date,
+        nextDate: nextChargeDate(last.date, 'monthly'), count: days.length, pinned: true,
+      });
+      continue;
+    }
     // 1) Same merchant, similar amount (e.g. two different Apple subscriptions are two clusters)
     const found = [];
     for (const cluster of amountClusters(list)) {

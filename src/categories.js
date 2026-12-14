@@ -29,7 +29,7 @@ export const GROUPS = [
   { key: 'Getting around', bucket: 'Living', color: '#4f8fbf', cats: ['Transport', 'Travel'] },
   { key: 'Car', bucket: 'Living', color: '#d06a3c', cats: ['Car'] }, // gas, parking, tolls, service (insurance is a bill)
   { key: 'Fun', bucket: 'Living', color: '#8c74c9', cats: ['Entertainment'] },
-  { key: 'People', bucket: 'Living', color: '#4f9e8f', cats: ['Zelle & Venmo'] },
+  { key: 'People', bucket: 'Living', color: '#4f9e8f', cats: ['Zelle & Venmo'], overview: false }, // still counts in Living; not shown on the Overview or Budgets, no budget share
   { key: 'Everything else', bucket: 'Living', color: '#8d8d8d', cats: ['Health', 'Personal Care', 'Education', 'Services', 'Gifts & Charity', 'Fees', 'Other'] },
 ];
 export const BUDGET_KEYS = BUCKETS.map((b) => `bucket:${b.key}`);
@@ -43,7 +43,8 @@ export function allocate(limits, averages) {
   for (const b of BUCKETS) {
     const L = limits[`bucket:${b.key}`];
     if (!L) continue;
-    const cats = GROUPS.filter((g) => g.bucket === b.key).flatMap((g) => g.cats);
+    // a group kept off the Overview and Budgets (People) gets no share; its spending still counts in the bucket
+    const cats = GROUPS.filter((g) => g.bucket === b.key && g.overview !== false).flatMap((g) => g.cats);
     const sum = cats.reduce((s, c) => s + Math.max(averages[c] || 0, 0), 0);
     for (const c of cats) out[c] = sum ? (L * Math.max(averages[c] || 0, 0)) / sum : L / cats.length;
   }

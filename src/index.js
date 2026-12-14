@@ -66,7 +66,7 @@ async function authorized(req, env) {
 // routes: reading spending and transactions, and the per-transaction edits the app makes (category, month, split,
 // label, Zelle link, labels, shared entries). Never Plaid connections, sync, settings, email or paid lookups.
 const AGENT_ROUTES = new Set([
-  'GET /api/overview', 'GET /api/months', 'GET /api/budgets', 'GET /api/recurring', 'GET /api/accounts', 'GET /api/labels',
+  'GET /api/overview', 'GET /api/months', 'GET /api/budgets', 'GET /api/recurring', 'PUT /api/recurring/pinned', 'GET /api/accounts', 'GET /api/labels',
   'GET /api/shared', 'GET /api/transactions', 'GET /api/transactions/summary', 'GET /api/transactions/:id/split',
   'GET /api/transactions/:id/paybacks', 'GET /api/transactions/:id/payback-candidates',
   'PATCH /api/transactions/:id', 'PUT /api/transactions/:id/split', 'DELETE /api/transactions/:id/split',
@@ -97,9 +97,21 @@ route('PUT', '/api/recurring/hidden', async (env, req) => {
   const { merchant, hidden } = await req.json();
   const name = typeof merchant === 'string' ? merchant.trim() : '';
   if (!name) return json({ error: 'merchant is required' }, 400);
-  await (hidden === false
-    ? env.DB.prepare('DELETE FROM recurring_hidden WHERE merchant=?').bind(name)
-    : env.DB.prepare('INSERT OR REPLACE INTO recurring_hidden (merchant, hidden_at) VALUES (?, ?)').bind(name, nowIso())).run();
+  await env.DB.batch(hidden === false
+    ? [env.DB.prepare('DELETE FROM recurring_hidden WHERE merchant=?').bind(name)]
+    : [env.DB.prepare('INSERT OR REPLACE INTO recurring_hidden (merchant, hidden_at) VALUES (?, ?)').bind(name, nowIso()),
+      env.DB.prepare('DELETE FROM recurring_pinned WHERE merchant=?').bind(name)]);
+  return { ok: true };
+});
+// "Recurring": list a merchant as a monthly bill even when detection can't find it, or { pinned: false } to stop
+route('PUT', '/api/recurring/pinned', async (env, req) => {
+  const { merchant, pinned } = await req.json();
+  const name = typeof merchant === 'string' ? merchant.trim() : '';
+  if (!name) return json({ error: 'merchant is required' }, 400);
+  await env.DB.batch(pinned === false
+    ? [env.DB.prepare('DELETE FROM recurring_pinned WHERE merchant=?').bind(name)]
+    : [env.DB.prepare('INSERT OR REPLACE INTO recurring_pinned (merchant, pinned_at) VALUES (?, ?)').bind(name, nowIso()),
+      env.DB.prepare('DELETE FROM recurring_hidden WHERE merchant=?').bind(name)]);
   return { ok: true };
 });
 

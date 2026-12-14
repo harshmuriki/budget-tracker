@@ -699,7 +699,7 @@ function budgetBlock(b, ov) {
   const cats = groups.flatMap((g) => g.cats);
   const kids = b.key === 'Bills'
     ? cats.filter((c) => c.limit || c.spent).map((c) => ({ key: c.category, color: catColor(c.category), spent: c.spent, limit: c.limit, filter: c.category })).sort((a, b) => b.spent - a.spent || (b.limit || 0) - (a.limit || 0))
-    : groups.filter((g) => g.limit || g.spent).map((g) => ({ ...g, filter: `group:${g.key}` }));
+    : groups.filter((g) => g.overview !== false && (g.limit || g.spent)).map((g) => ({ ...g, filter: `group:${g.key}` }));
   const left = b.limit - b.spent;
   const pct = Math.max(0, Math.round((b.spent / b.limit) * 100));
   // Everything links to Activity for this month: the block to the whole budget, each row to its group or category
@@ -890,7 +890,7 @@ async function renderOverview() {
   const broken = ov.items.filter((i) => i.status !== 'ok');
   // Each budget (Bills, Living) is a parent block; what it covers is nested underneath
   const budgeted = ov.buckets.filter((b) => b.limit);
-  const other = ov.groups.filter((g) => g.spent > 0 && !budgeted.some((b) => b.key === g.bucket));
+  const other = ov.groups.filter((g) => g.overview !== false && g.spent > 0 && !budgeted.some((b) => b.key === g.bucket));
   const today = todayStr();
   const in30 = new Date(Date.now() + 30 * 864e5).toLocaleDateString('en-CA');
   const soon = rec.items.filter((r) => r.nextDate && r.nextDate >= today && r.nextDate <= in30).sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1)).slice(0, 5);
@@ -1069,7 +1069,7 @@ async function renderRecurring() {
           <span class="grow ellipsis"><span class="title">${esc(nice(r.merchant))}</span>
             <span class="tx-meta"><span class="ellipsis">${esc(r.cadence)}${r.variable ? ', amount varies' : ''}${r.lastDate ? ` · last ${esc(shortDate(r.lastDate))}` : ''}</span>${acctChip(r)}</span></span>
           <span class="amount">${fmt(r.amount)}</span></a>
-          <button class="icon-btn rec-hide" data-hide-rec="${esc(r.merchant)}" aria-label="${esc(nice(r.merchant))} is not recurring" title="Not recurring">${icon('x')}</button></div>`).join('')}</div></section>`).join('')
+          <button class="icon-btn rec-hide" ${r.pinned ? 'data-unpin-rec' : 'data-hide-rec'}="${esc(r.merchant)}" aria-label="${esc(nice(r.merchant))} is not recurring" title="Not recurring">${icon('x')}</button></div>`).join('')}</div></section>`).join('')
       : '<section class="card empty">No recurring charges found yet</section>'}
     ${rec.hidden?.length ? `<div class="section-title">Marked not recurring</div>
       <section class="card"><div class="rows">${rec.hidden.map((m) => `
@@ -1084,6 +1084,13 @@ async function renderRecurring() {
   };
   $app.querySelectorAll('[data-hide-rec]').forEach((b) => (b.onclick = () => setHidden(b.dataset.hideRec, true)));
   $app.querySelectorAll('[data-unhide-rec]').forEach((b) => (b.onclick = () => setHidden(b.dataset.unhideRec, false)));
+  // one you marked recurring yourself just stops being marked
+  $app.querySelectorAll('[data-unpin-rec]').forEach((b) => (b.onclick = async () => {
+    try {
+      await api('/api/recurring/pinned', { method: 'PUT', body: { merchant: b.dataset.unpinRec, pinned: false } });
+      toast(`${nice(b.dataset.unpinRec)} is no longer marked recurring`); renderRecurring();
+    } catch (e) { toast(e.message); }
+  }));
 }
 
 // ---- Recurring calendar ----
@@ -1872,6 +1879,8 @@ function editTx(t, cats, done) {
   const name = nice(t.merchant || t.name);
   // Zelle and Venmo are many people, so one payment's category shouldn't become all of theirs
   const p2p = /^(zelle|venmo|cash app|paypal|apple cash)$/i.test(t.merchant || '');
+  // a bill that comes monthly but too irregularly (or too recently) to be found can be marked recurring by hand
+  const canPin = Boolean(t.merchant) && !p2p && !zelle && t.amount > 0 && !t.shared_entry && !['Income', 'Transfer', SHARED].includes(t.category);
   const ownMonth = t.date.slice(0, 7);
   const startCountIn = (t.budget_date || t.date).slice(0, 7);
   let countIn = startCountIn;
@@ -1906,6 +1915,7 @@ function editTx(t, cats, done) {
     ${canSplit(t) ? `<div style="display:flex;gap:8px;margin-bottom:20px">${partner ? `<button type="button" class="btn secondary" id="share-btn" style="flex:1">Shared with ${esc(partner.name)}</button>` : ''}
       <button type="button" class="btn secondary" id="split-btn" style="flex:1">Split…</button></div>` : ''}`}
     ${'label_id' in t && !t.payback_of ? '<div id="tx-labels"></div>' : ''}
+    ${canPin ? `<button type="button" class="btn secondary full" id="pin-rec" style="margin-bottom:20px">Show ${esc(name)} on Recurring</button>` : ''}
     ${t.merchant ? `<div class="sheet-label" style="margin-top:0">Icon for ${esc(name)}</div>
       <div class="swatches" role="group" aria-label="Icon">
         ${t.has_logo ? `<button type="button" class="swatch auto" data-icon="logo">Logo</button>` : ''}
@@ -1954,6 +1964,12 @@ function editTx(t, cats, done) {
     try {
       await api(`/api/transactions/${encodeURIComponent(t.id)}/split`, { method: 'PUT', body: { pieces: [{ category: SHARED, pct: 50 }] } });
       toast(`Shared 50/50 with ${partner.name}`); done(); editSplit(t.id, cats, done);
+    } catch (e) { toast(e.message); }
+  });
+  s.querySelector('#pin-rec')?.addEventListener('click', async () => {
+    try {
+      await api('/api/recurring/pinned', { method: 'PUT', body: { merchant: t.merchant } });
+      toast(`${name} shows on Recurring as a monthly bill`);
     } catch (e) { toast(e.message); }
   });
   s.querySelector('#entry-edit')?.addEventListener('click', () => openEntry(entryOfRow(t), done));
@@ -2493,7 +2509,7 @@ async function renderBudgets() {
     // Bills ring shows categories; Living ring shows groups
     const segments = b.key === 'Bills'
       ? gs.flatMap((g) => g.cats).filter((c) => c.spent > 0).map((c) => ({ value: c.spent, color: catColor(c.category) }))
-      : gs.filter((g) => g.spent > 0).map((g) => ({ value: g.spent, color: g.color }));
+      : gs.filter((g) => g.overview !== false && g.spent > 0).map((g) => ({ value: g.spent, color: g.color }));
     const st = statusOf(b.spent, b.limit);
     const left = (b.limit || 0) - b.spent;
     return `<section class="card bucket" style="--tint:${b.color}">
@@ -2540,7 +2556,7 @@ async function renderBudgets() {
 
   const anyLimit = ov.buckets.some((b) => b.limit);
   const bills = ov.groups.filter((g) => g.bucket === 'Bills');
-  const living = ov.groups.filter((g) => g.bucket === 'Living');
+  const living = ov.groups.filter((g) => g.bucket === 'Living' && g.overview !== false);
 
   $app.innerHTML = `${monthBar(ov, 'Budgets')}
     <div class="buckets">${ov.buckets.map(bucketCard).join('')}</div>
