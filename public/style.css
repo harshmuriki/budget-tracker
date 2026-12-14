@@ -299,7 +299,8 @@ aside#side { display: none; }
 .date-label { font-size: 13px; line-height: 20px; color: var(--ink-3); font-weight: 500; padding: 20px 4px 8px; }
 .date-label:first-child { padding-top: 0; }
 /* Transaction row details: category chip and account chip */
-.tx-meta { display: flex; align-items: center; gap: 6px; margin-top: 4px; min-width: 0; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ink-3); white-space: nowrap; }
+/* What doesn't fit on the first line (a "paid back" mark, the card) wraps onto a second; a long memo ellipsizes there */
+.tx-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 4px; min-width: 0; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ink-3); white-space: nowrap; }
 .tx-date { flex: none; color: var(--ink-2); font-family: var(--mono); font-size: 11px; }
 .tx-memo { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: 11px; font-style: italic; }
 .chip-cat {
