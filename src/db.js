@@ -115,6 +115,8 @@ const MIGRATIONS = [
   'ALTER TABLE transactions ADD COLUMN split_of TEXT',
   'ALTER TABLE transactions ADD COLUMN split_pct REAL',
   'ALTER TABLE transactions ADD COLUMN is_split INTEGER DEFAULT 0',
+  // ...and on the charge, its user_category from before it was first split, put back when it's unsplit
+  'ALTER TABLE transactions ADD COLUMN split_was INTEGER',
   'CREATE INDEX IF NOT EXISTS tx_split_of ON transactions(split_of) WHERE split_of IS NOT NULL',
   'CREATE INDEX IF NOT EXISTS tx_is_split ON transactions(is_split) WHERE is_split = 1', // the few split charges, without a scan
   // Shared expenses with your partner (src/shared.js). A "she paid" entry is two rows on the virtual account

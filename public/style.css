@@ -299,7 +299,8 @@ aside#side { display: none; }
 .date-label { font-size: 13px; line-height: 20px; color: var(--ink-3); font-weight: 500; padding: 20px 4px 8px; }
 .date-label:first-child { padding-top: 0; }
 /* Transaction row details: category chip and account chip */
-.tx-meta { display: flex; align-items: center; gap: 6px; margin-top: 4px; min-width: 0; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ink-3); white-space: nowrap; }
+/* What doesn't fit on the first line (a "paid back" mark, the card) wraps onto a second; a long memo ellipsizes there */
+.tx-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 4px; min-width: 0; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ink-3); white-space: nowrap; }
 .tx-date { flex: none; color: var(--ink-2); font-family: var(--mono); font-size: 11px; }
 .tx-memo { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: 11px; font-style: italic; }
 .chip-cat {
@@ -330,6 +331,10 @@ aside#side { display: none; }
 .custom-color { position: relative; cursor: pointer; display: inline-grid; place-items: center; }
 .custom-color input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
 .tag { font-size: 12px; line-height: 16px; color: var(--ink-3); border: 1px solid var(--line-2); border-radius: 6px; padding: 0 6px; margin-left: 8px; font-weight: 400; }
+/* an Activity row's title: the name ellipsizes, its tags (pending, Split, refunded) stay whole */
+.tx-title { display: flex; align-items: center; min-width: 0; }
+.tx-title > .ellipsis { min-width: 0; }
+.tx-title .tag { flex-shrink: 0; }
 .tag.neg { color: var(--neg); border-color: color-mix(in srgb, var(--neg) 35%, transparent); }
 /* "Link to <merchant>?" on a Zelle from someone whose Zelle you linked before */
 .tx-meta .tag.link { flex: none; margin-left: 0; color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
@@ -346,6 +351,7 @@ aside#side { display: none; }
 .split-cat .i { width: 16px; height: 16px; flex: none; color: var(--ink-3); transition: transform 150ms var(--ease); }
 .split-cat[aria-expanded="true"] .i { transform: rotate(180deg); }
 .split-line input { flex: none; width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
+.split-line input[aria-invalid="true"] { border-color: var(--neg); }
 .split-line .seg-mini button { min-width: 28px; padding: 0 8px; }
 .split-line .icon-btn { flex: none; width: 36px; }
 .split-hint { text-align: right; margin: 2px 82px 0 0; font-size: 12px; }
@@ -370,6 +376,7 @@ aside#side { display: none; }
 .label-list .row + .row { border-top: 1px solid var(--line); }
 .label-list .row:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
 .label-list .grow { flex: 1; min-width: 0; }
+.label-list .num, .rows .row[data-label] .num { flex: none; }
 .label-list .lead, .rows .row .lead { color: var(--ink-3); flex: none; }
 .label-list .chev, .rows .row[data-label] .chev { color: var(--ink-3); width: 18px; height: 18px; flex: none; }
 .label-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -644,6 +651,9 @@ input:focus, select:focus { outline: none; border-color: var(--accent); box-shad
 .menu-list .dot { width: 10px; height: 10px; margin: 0 3px; }
 .menu-list .lead { color: var(--ink-3); }
 .menu-list .tick { width: 16px; height: 16px; color: var(--accent); }
+.menu-two { display: flex; flex: 1; gap: 4px; min-width: 0; }
+.menu-two .ellipsis { min-width: 0; }
+.menu-sub { flex-shrink: 0; color: var(--ink-3); }
 .menu-sep { height: 1px; background: var(--line); margin: 6px 4px; }
 /* iPhone sheet version: bigger touch rows */
 .menu-list.touch { margin-top: 12px; }

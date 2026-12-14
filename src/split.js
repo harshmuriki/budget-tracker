@@ -35,7 +35,13 @@ export function planSplit(total, entered) {
     if (!(cents > 0)) throw bad('A piece must be more than $0');
     return { category: p.category, cents, pct: null };
   });
-  const rest = total - pieces.reduce((s, p) => s + p.cents, 0);
+  let rest = total - pieces.reduce((s, p) => s + p.cents, 0);
+  // each percent piece is rounded to the cent on its own, so 50% + 50% of $58.57 comes to $58.58 and 33.333% x3
+  // of $616.64 leaves $0.02: up to a cent per percent piece over or under is rounding, and the last percent
+  // piece takes it, so the pieces add up to the total with nothing left over. The editor does the same (app.js).
+  const pcts = pieces.filter((p) => p.pct != null);
+  const last = pcts[pcts.length - 1];
+  if (rest && Math.abs(rest) <= pcts.length && last.cents + rest > 0 && (rest < 0 || pieces.length > 1)) { last.cents += rest; rest = 0; }
   if (rest < 0) throw bad('The pieces add up to more than the total');
   if (pieces.length + (rest > 0 ? 1 : 0) < 2) throw bad('Split it into at least 2 pieces');
   return { pieces, rest };
@@ -58,7 +64,8 @@ export function enteredFrom(body) {
 export async function splitParent(db, id) {
   const t = await first(db, 'SELECT id, split_of FROM transactions WHERE id = ?', id);
   if (!t) throw Object.assign(new Error('Not found'), { status: 404 });
-  return first(db, `SELECT id, date, amount, category, is_split, payback_of, paid_for, refund_of, funds, shared_entry
+  return first(db, `SELECT id, date, amount, category, is_split, payback_of, paid_for, refund_of, funds, shared_entry,
+    EXISTS (SELECT 1 FROM transactions r WHERE r.refund_of = transactions.id) AS refunded
     FROM transactions WHERE id = ?`, t.split_of || t.id);
 }
 
@@ -85,8 +92,10 @@ export async function splitStatements(db, parent, plan) {
     WHERE payback_of = ? OR payback_of IN (SELECT id FROM transactions WHERE split_of = ?)`, parent.id, parent.id);
   const stmts = [db.prepare('DELETE FROM transactions WHERE split_of = ?').bind(parent.id)];
   for (const r of rows) stmts.push(insertPiece(db, parent.id, pieceNo(r.id), r.category, sign * r.cents / 100, r.pct));
-  // the charge keeps its category from here on (a sync or a merchant rule would move the rest piece with it)
-  stmts.push(db.prepare('UPDATE transactions SET is_split = 1, user_category = 1 WHERE id = ?').bind(parent.id));
+  // the charge keeps its category from here on (a sync or a merchant rule would move the rest piece with it);
+  // split_was keeps what user_category was before its first split, for unsplit to put back
+  stmts.push(db.prepare(`UPDATE transactions SET split_was = CASE WHEN is_split = 1 THEN split_was ELSE COALESCE(user_category, 0) END,
+    is_split = 1, user_category = 1 WHERE id = ?`).bind(parent.id));
   for (const z of zelles) {
     const cat = oldCat.get(z.payback_of);
     const to = rows.find((r) => r.id === z.payback_of && r.category === cat) || rows.find((r) => r.category === cat)
@@ -96,12 +105,15 @@ export async function splitStatements(db, parent, plan) {
   return stmts;
 }
 
+// Not split anymore: user_category goes back to what it was before the split (split_was; NULL = split before it was kept)
+const UNSPLIT_SET = 'is_split = 0, user_category = COALESCE(split_was, user_category), split_was = NULL';
+
 /** Statements that put a split back to one transaction: Zelles linked to a piece move to the whole charge */
 export function unsplitStatements(db, parentId) {
   return [
     db.prepare('UPDATE transactions SET payback_of = ? WHERE payback_of IN (SELECT id FROM transactions WHERE split_of = ?)').bind(parentId, parentId),
     db.prepare('DELETE FROM transactions WHERE split_of = ?').bind(parentId),
-    db.prepare('UPDATE transactions SET is_split = 0 WHERE id = ?').bind(parentId),
+    db.prepare(`UPDATE transactions SET ${UNSPLIT_SET} WHERE id = ?`).bind(parentId),
   ];
 }
 
@@ -157,7 +169,7 @@ export async function rescaleSplits(db) {
     if (!r) continue;
     stmts.push(...(r.unsplit ? unsplitStatements(db, id) : await splitStatements(db, parent, r.plan)));
   }
-  stmts.push(db.prepare(`UPDATE transactions SET is_split = 0 WHERE is_split = 1
+  stmts.push(db.prepare(`UPDATE transactions SET ${UNSPLIT_SET} WHERE is_split = 1
     AND NOT EXISTS (SELECT 1 FROM transactions s WHERE s.split_of = transactions.id)`));
   for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
 }
@@ -171,5 +183,6 @@ export function checkSplittable(parent) {
   if (parent.payback_of) throw bad('This payment pays back a charge, so it follows that charge. Unlink it first.');
   if (parent.paid_for || parent.funds) throw bad('A card payment can\'t be split');
   if (parent.refund_of) throw bad('A refund of a whole charge can\'t be split');
+  if (parent.refunded) throw bad('This charge was refunded in full, so it counts nowhere and can\'t be split');
   if (!parent.amount) throw bad('There is nothing to split');
 }

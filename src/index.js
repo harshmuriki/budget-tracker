@@ -12,7 +12,7 @@ import { oidcEnabled, sessionUser, handleAuth } from './oidc.js';
 import { P2P, categorize, isPeerPayment, p2pOf } from './categories.js';
 import { paybackStatements } from './sync.js';
 import { listLabels, saveLabel, deleteLabel, setTxLabel, followLabels } from './labels.js';
-import { savePartner, sharedView, addEntry, updateEntry, deleteEntry } from './shared.js';
+import { savePartner, sharedView, addEntry, updateEntry, deleteEntry, sharedCategoryError } from './shared.js';
 import { planSplit, enteredFrom, splitParent, splitStatements, unsplitStatements, checkSplittable, isRest, pieceNo } from './split.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -195,7 +195,7 @@ route('GET', '/api/transactions/summary', async (env, req, url) => {
                  ${base} GROUP BY ${COUNT_DATE} ORDER BY ${COUNT_DATE}`, ...args),
     all(env.DB, `SELECT t.category, ROUND(SUM(t.amount), 2) AS spent ${base} AND ${out} GROUP BY t.category ORDER BY spent DESC`, ...args),
     first(env.DB, `SELECT MIN(t.date) AS first, MAX(t.date) AS last, MIN(${COUNT_DATE}) AS countFirst, MAX(${COUNT_DATE}) AS countLast,
-                   COUNT(*) AS n, ROUND(COALESCE(SUM(${net}), 0), 2) AS net ${base}`, ...args),
+                   ${hasLabel && !hasCategory ? "SUM(t.category <> 'Shared')" : 'COUNT(*)'} AS n, ROUND(COALESCE(SUM(${net}), 0), 2) AS net ${base}`, ...args),
   ]);
   // the bars go by the month each row counts in, so the range covers those dates (a charge moved
   // to next month still gets its bar)
@@ -220,6 +220,9 @@ route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
   const { category, applyToMerchant, countIn } = await req.json();
   if (category !== undefined && !CATEGORIES.includes(category)) return json({ error: 'Unknown category' }, 400);
   if (countIn !== undefined && !isMonth(countIn)) return json({ error: 'countIn must be YYYY-MM' }, 400);
+  // Shared, Income and Transfer only where they fit (src/shared.js sharedCategoryError)
+  const sharedError = category && await sharedCategoryError(env.DB, params.id, category);
+  if (sharedError) return json({ error: sharedError }, 400);
   const tx = await first(env.DB, 'SELECT id, merchant, date, category, payback_of, split_of, is_split, shared_entry FROM transactions WHERE id=?', params.id);
   if (!tx) return json({ error: 'Not found' }, 404);
   // a Zelle linked to the charge it pays back takes that charge's category and month
@@ -238,7 +241,7 @@ route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
   stmts.push(env.DB.prepare('UPDATE transactions SET category=?, user_category=1 WHERE id=?').bind(category, params.id));
   // a piece changes on its own (and never makes a rule); the rest piece's category is its charge's
   if (tx.split_of) {
-    if (isRest(tx)) stmts.push(env.DB.prepare('UPDATE transactions SET category=?, user_category=1 WHERE id=?').bind(category, tx.split_of));
+    if (isRest(tx)) stmts.push(env.DB.prepare('UPDATE transactions SET category=?, user_category=1, split_was=1 WHERE id=?').bind(category, tx.split_of));
   } else if (applyToMerchant && tx.merchant) {
     // one rule per merchant whatever its case, so an older "STARBUCKS" rule can't outrank this one
     stmts.push(env.DB.prepare('DELETE FROM rules WHERE LOWER(pattern)=LOWER(?) AND pattern<>?').bind(tx.merchant, tx.merchant));
@@ -247,6 +250,11 @@ route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
     const others = `LOWER(merchant)=LOWER(?) AND payback_of IS NULL AND split_of IS NULL AND is_split IS NOT 1 AND shared_entry IS NULL`;
     stmts.push(env.DB.prepare(`UPDATE transactions SET category=?, user_category=1 WHERE ${others}`).bind(category, tx.merchant));
     updated = (await first(env.DB, `SELECT COUNT(*) AS n FROM transactions WHERE ${others}`, tx.merchant)).n;
+  }
+  // now Income or a Transfer: off any label it took on its own, as the next sync would (tagNewRows)
+  if (NON_SPEND.includes(category)) {
+    stmts.push(env.DB.prepare(`UPDATE transactions SET label_id = NULL
+      WHERE label_id IS NOT NULL AND label_manual = 0 AND category IN (${NON_SPEND_SQL}) AND split_of IS NULL`), ...followLabels(env.DB));
   }
   await env.DB.batch([...stmts, ...paybackStatements(env.DB)]);
   return { ok: true, updated };
@@ -261,6 +269,9 @@ const SHARES = [[1, 'all'], [1 / 2, '½'], [1 / 3, '⅓'], [1 / 4, '¼']];
 const CHARGE_COLS = `t.id, t.date, t.budget_date, t.name, t.merchant, t.amount, t.category, t.pending, t.split_of, ${LOGO_SQL} AS logo,
   p.tile_color AS tile_color, p.icon_url AS icon, a.name AS account, a.mask, a.type AS account_type, a.color AS account_color`;
 const CHARGE_FROM = `FROM transactions t JOIN accounts a ON a.account_id = t.account_id ${PREFS_JOIN}`;
+// How much of a charge the Zelles linked to it pay back
+const PAID_BACK = '(SELECT ROUND(-SUM(x.amount), 2) FROM transactions x WHERE x.payback_of = t.id) AS paid_back';
+const fullyPaidBack = (c) => c.paid_back > 0 && c.paid_back >= c.amount - 0.01;
 // Spending a Zelle can pay back: a charge in a spending category, not refunded or paid off at once. A split
 // charge offers its pieces instead (NOT_REFUNDED leaves the charge itself out), so you pick the category it nets against.
 const CHARGE_OK = `t.amount > 0 AND t.category NOT IN (${NON_SPEND_SQL}, '${P2P}')
@@ -303,12 +314,12 @@ route('GET', '/api/transactions/:id/payback-candidates', async (env, req, url, p
   let rows;
   if (q) {
     const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
-    rows = await all(env.DB, `SELECT ${CHARGE_COLS} ${CHARGE_FROM}
+    rows = await all(env.DB, `SELECT ${CHARGE_COLS}, ${PAID_BACK} ${CHARGE_FROM}
       WHERE t.date BETWEEN date(?, '-180 day') AND date(?, '+30 day') AND ${CHARGE_OK} AND a.hidden = 0
         AND (t.merchant LIKE ? ESCAPE '\\' OR t.name LIKE ? ESCAPE '\\')
       ORDER BY t.date DESC, t.id LIMIT 20`, z.date, z.date, like, like);
   } else {
-    rows = await all(env.DB, `SELECT ${CHARGE_COLS} ${CHARGE_FROM}
+    rows = await all(env.DB, `SELECT ${CHARGE_COLS}, ${PAID_BACK} ${CHARGE_FROM}
       WHERE t.date BETWEEN date(?, '-30 day') AND date(?, '+10 day') AND ${CHARGE_OK} AND a.hidden = 0`, z.date, z.date); // a roommate can pay before the rent posts
   }
   // how far the Zelle is from the whole charge or a simple share of it (share: the one it matches to 1%)
@@ -320,15 +331,16 @@ route('GET', '/api/transactions/:id/payback-candidates', async (env, req, url, p
   };
   rows = rows.filter((c) => c.id !== z.payback_of && !isPeerPayment(c)).map(score);
   if (!q) {
-    rows = rows.sort((a, b) => a.off - b.off || b.date.localeCompare(a.date)).slice(0, 5);
+    // suggestions leave out charges already paid back in full (a search still lists them)
+    rows = rows.filter((c) => !fullyPaidBack(c)).sort((a, b) => a.off - b.off || b.date.localeCompare(a.date)).slice(0, 5);
     const memory = who && await first(env.DB, 'SELECT merchant FROM payback_memory WHERE sender=?', who);
     if (memory) {
       const month = `${z.date.slice(0, 7)}-01`;
-      const last = await first(env.DB, `SELECT ${CHARGE_COLS} ${CHARGE_FROM}
+      const last = await first(env.DB, `SELECT ${CHARGE_COLS}, ${PAID_BACK} ${CHARGE_FROM}
         WHERE t.date BETWEEN date(?, '-1 month') AND date(?, '+1 month', '-1 day') AND ${CHARGE_OK} AND a.hidden = 0
           AND LOWER(COALESCE(t.merchant, t.name)) = LOWER(?) AND t.id IS NOT ?
         ORDER BY t.date DESC, t.id LIMIT 1`, month, month, memory.merchant, z.payback_of);
-      if (last && !isPeerPayment(last)) rows = [score({ ...last, like_last_time: true }), ...rows.filter((c) => c.id !== last.id)].slice(0, 5);
+      if (last && !isPeerPayment(last) && !fullyPaidBack(last)) rows = [score({ ...last, like_last_time: true }), ...rows.filter((c) => c.id !== last.id)].slice(0, 5);
     }
   }
   const linked = z.payback_of ? await first(env.DB, `SELECT ${CHARGE_COLS} ${CHARGE_FROM} WHERE t.id = ?`, z.payback_of) : null;
@@ -346,15 +358,24 @@ route('PUT', '/api/transactions/:id/payback', async (env, req, url, params) => {
   if (typeof charge !== 'string' || !charge) throw badRequest('charge is required');
   if (charge === params.id) throw badRequest('A payment can\'t pay itself back');
   const z = await paybackZelle(env, params.id);
-  const c = await first(env.DB, `SELECT t.id, t.date, t.budget_date, t.name, t.merchant, t.category, t.is_split, (${CHARGE_OK}) AS ok
-    FROM transactions t WHERE t.id = ?`, charge);
+  // in_window: the same dates the search covers, from half a year before the Zelle to a month after it
+  const c = await first(env.DB, `SELECT t.id, t.date, t.budget_date, t.name, t.merchant, t.amount, t.category, t.is_split, (${CHARGE_OK}) AS ok,
+      (t.date BETWEEN date(?2, '-180 day') AND date(?2, '+30 day')) AS in_window,
+      (SELECT ROUND(COALESCE(-SUM(x.amount), 0), 2) FROM transactions x WHERE x.payback_of = t.id AND x.id != ?3) AS paid_back
+    FROM transactions t WHERE t.id = ?1`, charge, z.date, z.id);
   if (!c) throw badRequest('That charge was not found');
   if (c.is_split) throw badRequest('That charge is split: pick one of its pieces');
   if (!c.ok || isPeerPayment(c)) throw badRequest('Pick a charge: money you spent, not a Zelle, transfer, income or refunded charge');
+  if (!c.in_window) throw badRequest('Pick a charge from the half year before this payment, or the month after it');
+  // the other Zelles linked to it (not this one, if it's moving) plus this one can't pay back more than the charge
+  if (c.paid_back + Math.abs(z.amount) > c.amount + 0.01) {
+    throw badRequest(`That would pay back more than the charge ($${c.paid_back.toFixed(2)} of $${c.amount.toFixed(2)} is already paid back)`);
+  }
   const countDate = c.budget_date || c.date;
   // what the Zelle was before its first link, to put back when it's unlinked
   const stmts = [env.DB.prepare(`UPDATE transactions SET
-      payback_was = COALESCE(payback_was, json_object('category', category, 'user_category', user_category, 'budget_date', budget_date)),
+      payback_was = COALESCE(payback_was, json_object('category', category, 'user_category', user_category, 'budget_date', budget_date,
+        'label_id', label_id, 'label_manual', label_manual)),
       payback_of = ?, category = ?, user_category = 1, budget_date = ? WHERE id = ?`).bind(c.id, c.category, countDate, z.id)];
   // remember the pair, so this person's next Zelle suggests this merchant first
   const who = p2pOf(z)?.who;
@@ -367,17 +388,21 @@ route('PUT', '/api/transactions/:id/payback', async (env, req, url, params) => {
   return { ok: true, category: c.category, budget_date: countDate, merchant };
 });
 
-// Unlink: the Zelle goes back to its own category (the one you picked, else rules and Plaid's) and its old month
+// Unlink: the Zelle goes back to what it was before linking (category, month and label), like the automatic
+// unlink when the charge goes away (paybackStatements). Only with nothing saved do rules and Plaid's category decide.
 route('DELETE', '/api/transactions/:id/payback', async (env, req, url, params) => {
   const z = await paybackZelle(env, params.id);
   if (!z.payback_of) throw badRequest('This payment is not linked to a charge');
   let was = {};
   try { was = JSON.parse(z.payback_was || '{}') || {}; } catch { /* go by rules and Plaid */ }
-  const category = was.user_category && CATEGORIES.includes(was.category) ? was.category
+  const category = CATEGORIES.includes(was.category) ? was.category
     : categorize({ name: z.name, merchant: z.merchant, personal_finance_category: { primary: z.plaid_category, detailed: z.plaid_detailed } },
       await all(env.DB, 'SELECT pattern, category FROM rules'));
-  await env.DB.prepare('UPDATE transactions SET payback_of = NULL, payback_was = NULL, label_id = NULL, label_manual = 0, category = ?, user_category = ?, budget_date = ? WHERE id = ?')
-    .bind(category, was.user_category ? 1 : 0, was.budget_date || null, z.id).run();
+  // its own label comes back, unless that label was deleted in the meantime
+  await env.DB.prepare(`UPDATE transactions SET payback_of = NULL, payback_was = NULL,
+      label_id = (SELECT l.id FROM labels l WHERE l.id = ?), label_manual = CASE WHEN EXISTS (SELECT 1 FROM labels l WHERE l.id = ?) THEN ? ELSE 0 END,
+      category = ?, user_category = ?, budget_date = ? WHERE id = ?`)
+    .bind(was.label_id ?? null, was.label_id ?? null, was.label_manual ? 1 : 0, category, was.user_category ? 1 : 0, was.budget_date || null, z.id).run();
   return { ok: true, category };
 });
 
@@ -436,7 +461,7 @@ route('GET', '/api/labels', (env) => listLabels(env.DB));
 route('POST', '/api/labels', async (env, req) => saveLabel(env, null, await req.json()));
 route('PATCH', '/api/labels/:id', async (env, req, url, params) => saveLabel(env, labelIdOf(params.id), await req.json()));
 route('DELETE', '/api/labels/:id', async (env, req, url, params) => {
-  await deleteLabel(env.DB, labelIdOf(params.id));
+  await deleteLabel(env, labelIdOf(params.id));
   return { ok: true };
 });
 

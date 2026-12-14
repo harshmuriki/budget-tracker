@@ -821,12 +821,19 @@ function p2pOf(t) {
 // The card or account a charge went on: a tiny card in its Accounts-page color, short name, last four
 const acctChip = (t) => (t.account ? `<span class="chip-acct"><span class="mini-card ${cardStyle({ type: t.account_type, color: t.account_color }, t.account)}"${cardColor(t.account_color)} aria-hidden="true"></span><span class="ellipsis">${esc(shortAccount(t.account))}</span><span class="mask">${esc(t.mask || '')}</span></span>` : '');
 
+// "Everyday Checking ····2636", but not when the name already ends in its last four ("... ...2636"), and no dots without them
+const acctLabel = (name, mask) => {
+  const n = (name || '').trim();
+  const has = mask && n.endsWith(mask) && !/[0-9a-z]/i.test(n.charAt(n.length - mask.length - 1));
+  return mask && !has ? `${n} ····${mask}` : n;
+};
+
 // What your partner paid shows as your share: "Dinner · paid by Jane" (its account is "Paid by Jane")
 const paidByLine = (t) => `${nice(t.merchant || t.name)} · ${(t.account || 'Paid by your partner').replace(/^Paid/, 'paid')}`;
 
 function txRow(t, { showDate = false, withYear } = {}) {
   return `<button class="row" data-id="${esc(t.id)}">${tile(t)}
-    <span class="grow"><span class="title ellipsis" style="display:block">${esc(t.shared_entry ? paidByLine(t) : t.payback_of ? `Paid back ${nice(t.payback_merchant || 'a charge')}` : p2pOf(t) ? `Zelle ${p2pOf(t).dir} ${nice(p2pOf(t).who)}` : nice(t.merchant || t.name))}${t.pending ? '<span class="tag">pending</span>' : ''}${t.split_of ? '<span class="tag">Split</span>' : ''}${t.refunded_on ? '<span class="tag">refunded</span>' : ''}</span>
+    <span class="grow"><span class="title tx-title"><span class="ellipsis">${esc(t.shared_entry ? paidByLine(t) : t.payback_of ? `Paid back ${nice(t.payback_merchant || 'a charge')}` : p2pOf(t) ? `Zelle ${p2pOf(t).dir} ${nice(p2pOf(t).who)}` : nice(t.merchant || t.name))}</span>${t.pending ? '<span class="tag">pending</span>' : ''}${t.split_of ? '<span class="tag">Split</span>' : ''}${t.refunded_on ? '<span class="tag">refunded</span>' : ''}</span>
       ${txMeta(t, showDate, withYear)}</span>
     <span class="amount ${t.amount < 0 ? 'in' : ''}${t.refunded_on ? ' refunded' : ''}">${txAmt(t.amount)}</span></button>`;
 }
@@ -1416,7 +1423,7 @@ async function renderActivity(params) {
     document.getElementById('labelbtn').onclick = (e) => openMenu(e.currentTarget, {
       title: 'Filter by label', selected: state.label,
       options: [{ value: '', label: 'All labels', lead: icon('tag', 'lead') },
-        ...(labels.length ? ['sep', ...labels.map((l) => ({ value: String(l.id), label: `${l.name} · ${labelRange(l)}` }))] : []), 'sep',
+        ...(labels.length ? ['sep', ...labels.map((l) => ({ value: String(l.id), label: l.name, sub: `· ${labelRange(l)}` }))] : []), 'sep',
         { value: 'new', label: 'New label…', lead: icon('plus', 'lead') },
         ...(labels.length ? [{ value: 'manage', label: 'Manage labels…', lead: icon('settings', 'lead') }] : [])],
       onPick: (v) => {
@@ -1636,7 +1643,7 @@ function openLabels(labels, onChange) {
 }
 const labelRow = (l) => `<button type="button" class="row" data-label="${l.id}">${icon('tag', 'lead')}
   <span class="grow"><span class="ellipsis" style="display:block">${esc(l.name)}</span>
-    <span class="meta">${esc(labelRange(l))} · ${l.n} transaction${l.n === 1 ? '' : 's'}${l.exclude ? ' · kept out of budgets' : ''}</span></span>
+    <span class="meta ellipsis" style="display:block">${esc(labelRange(l))} · ${l.n} transaction${l.n === 1 ? '' : 's'}${l.exclude ? ' · kept out of budgets' : ''}</span></span>
   <span class="num">${fmt(l.total)}</span>${icon('right', 'chev')}</button>`;
 
 /** Make a label (l null) or change or delete one. onChange gets the saved label, or 'deleted'. */
@@ -1782,7 +1789,8 @@ function pickRange(onApply) {
 function openMenu(btn, { title, options, selected, onPick }) {
   const option = (o) => (o === 'sep' ? '<div class="menu-sep" role="separator"></div>'
     : `<button type="button" role="option" data-v="${esc(o.value)}" aria-selected="${selected === o.value}">
-      ${o.lead || ''}<span class="grow ellipsis">${esc(o.label)}</span>${selected === o.value ? icon('check', 'tick') : ''}</button>`);
+      ${o.lead || ''}${o.sub ? `<span class="grow menu-two"><span class="ellipsis">${esc(o.label)}</span><span class="menu-sub">${esc(o.sub)}</span></span>`
+        : `<span class="grow ellipsis">${esc(o.label)}</span>`}${selected === o.value ? icon('check', 'tick') : ''}</button>`);
   const list = `<div class="menu-list" role="listbox" aria-label="${esc(title)}">${options.map(option).join('')}</div>`;
 
   const wire = (root, close) => {
@@ -1854,6 +1862,12 @@ function editTx(t, cats, done) {
   if (t.shared_entry && t.category === SHARED) return openEntry(entryOfRow(t), done);
   // a Zelle with your partner that settles up (the rule moved it to Shared, or you did)
   const settle = t.category === SHARED && !t.shared_entry;
+  // any Zelle can settle up with her by your pick, even when its name doesn't match hers
+  const zelle = !t.shared_entry && (settle || t.category === 'Zelle & Venmo' || Boolean(p2pOf(t)) || P2P_RE.test(`${t.merchant || ''} ${t.name || ''}`));
+  const canSettle = Boolean(partner) && zelle && !settle && !t.payback_of;
+  // your share of what she paid stays spending; plain Shared is a settle-up, so only Zelles offer it
+  const gridCats = t.shared_entry ? cats.filter((c) => !['Income', 'Transfer', SHARED].includes(c))
+    : zelle ? cats : cats.filter((c) => c !== SHARED || c === t.category);
   let chosen = t.category;
   const name = nice(t.merchant || t.name);
   // Zelle and Venmo are many people, so one payment's category shouldn't become all of theirs
@@ -1865,7 +1879,7 @@ function editTx(t, cats, done) {
   if (!countMonths.includes(countIn)) countMonths.push(countIn);
   const s = openSheet(`
     <div class="sheet-head">${tile(t)}<div class="grow"><div class="title ellipsis">${esc(name)}</div>
-      <div class="meta">${esc(dayLabel(t.date, true))} · ${esc(t.account)} ····${esc(t.mask)}${t.pending ? ' · pending' : ''}${t.paid_now ? ' · paid from your bank right away' : ''}${t.refunded_on ? ` · refunded ${esc(dayLabel(t.refunded_on, true))}` : ''}</div></div>
+      <div class="meta">${esc(dayLabel(t.date, true))} · ${esc(acctLabel(t.account, t.mask))}${t.pending ? ' · pending' : ''}${t.paid_now ? ' · paid from your bank right away' : ''}${t.refunded_on ? ` · refunded ${esc(dayLabel(t.refunded_on, true))}` : ''}</div></div>
       <div class="amount ${t.amount < 0 ? 'in' : ''}" style="font-size:17px">${txAmt(t.amount)}</div></div>
     ${t.name && t.name !== t.merchant ? `<div class="meta" style="margin-top:8px">${esc(t.name)}</div>` : ''}
     ${t.shared_entry ? `<div class="sheet-label">${esc(t.account || 'Paid by your partner')}</div>
@@ -1874,6 +1888,7 @@ function editTx(t, cats, done) {
     ${settle ? `<div class="sheet-label">Settles up</div>
       <div class="payback-row"><span class="grow small sec">Counts toward what you and ${esc(partner ? partner.name : 'your partner')} owe each other, not spending</span>
         <button type="button" class="btn secondary" id="not-settle">Not a settle-up</button></div>` : ''}
+    ${canSettle ? `<button type="button" class="btn secondary full" id="settle-btn" style="margin-top:12px">Settle up with ${esc(partner.name)}</button>` : ''}
     ${isZelleIn(t) && !settle ? `<div class="sheet-label">Pays back</div>${t.payback_of
     ? `<div class="payback-row"><span class="grow ellipsis">${esc(nice(t.payback_merchant || 'A charge'))}</span>
         <button type="button" class="btn secondary" id="pb-pick">Change</button><button type="button" class="btn danger" id="pb-unlink">Unlink</button></div>`
@@ -1882,7 +1897,7 @@ function editTx(t, cats, done) {
     ${t.paid_back > 0 ? `<div class="sheet-label">Paid back ${esc(fmt(t.paid_back))} of ${esc(fmt(t.amount))}</div><div class="rows sheet-rows" id="paybacks"><div class="meta">Loading…</div></div>` : ''}
     ${t.payback_of ? `<div class="meta" style="margin:8px 0 16px">Its category and the month it counts in follow the charge, so the charge counts net of it. Unlink it to change them.</div>` : `
     <div class="sheet-label">Category</div>
-    <div class="cat-grid">${cats.map((c) => `<button type="button" data-c="${esc(c)}" class="${c === t.category ? 'on' : ''}">${dot(c)}<span class="ellipsis">${esc(c)}</span></button>`).join('')}</div>
+    <div class="cat-grid">${gridCats.map((c) => `<button type="button" data-c="${esc(c)}" class="${c === t.category ? 'on' : ''}">${dot(c)}<span class="ellipsis">${esc(c)}</span></button>`).join('')}</div>
     ${t.shared_entry ? '' : `<label class="check-row"><span class="grow">Use for every ${p2p ? 'payment through' : 'purchase from'} ${esc(name)}</span>
       <span class="switch"><input type="checkbox" id="always" ${t.merchant && !p2p ? 'checked' : ''}><span></span></span></label>`}
     <div class="sheet-label">Counts in</div>
@@ -1949,6 +1964,13 @@ function editTx(t, cats, done) {
       closeSheet(); toast('Back in Zelle & Venmo'); done();
     } catch (e) { toast(e.message); }
   });
+  // Settle up: this Zelle counts toward what you owe each other, picked by you, so it stays that way
+  s.querySelector('#settle-btn')?.addEventListener('click', async () => {
+    try {
+      await api(`/api/transactions/${encodeURIComponent(t.id)}`, { method: 'PATCH', body: { category: SHARED } });
+      closeSheet(); toast(`Settles up with ${partner.name}`); done();
+    } catch (e) { toast(e.message); }
+  });
   // Paid back: a Zelle picks the charge it pays back; a charge lists the Zelles paying it back
   const unlink = async (id) => {
     try { await api(`/api/transactions/${encodeURIComponent(id)}/payback`, { method: 'DELETE' }); closeSheet(); toast('Unlinked'); done(); }
@@ -1960,7 +1982,7 @@ function editTx(t, cats, done) {
   if (pbList) {
     api(`/api/transactions/${encodeURIComponent(t.id)}/paybacks`).then((zs) => {
       pbList.innerHTML = zs.map((z) => `<div><span class="grow ellipsis">${esc(p2pOf(z) ? nice(p2pOf(z).who) : nice(z.merchant || z.name))}
-          <span class="meta" style="display:block">${esc(shortDay(z.date))} · ${esc(z.account)} ····${esc(z.mask)}</span></span>
+          <span class="meta" style="display:block">${esc(shortDay(z.date))} · ${esc(acctLabel(z.account, z.mask))}</span></span>
           <span class="amount in">${txAmt(z.amount)}</span><button type="button" class="btn danger" data-unlink="${esc(z.id)}">Unlink</button></div>`).join('')
         || '<div class="meta">None</div>';
       pbList.querySelectorAll('[data-unlink]').forEach((b) => (b.onclick = () => unlink(b.dataset.unlink)));
@@ -2002,14 +2024,16 @@ function pickPayback(t, done) {
     <div class="sheet-head"><div class="grow"><div class="title">Pays back…</div>
       <div class="meta">${esc(who ? `Zelle from ${nice(who)}` : nice(t.merchant || t.name))} · ${esc(shortDay(t.date))}</div></div>
       <div class="amount in" style="font-size:17px">${txAmt(t.amount)}</div></div>
-    <label class="search" style="margin-top:16px">${icon('search')}<input id="pb-q" type="search" placeholder="Search charges" aria-label="Search charges" autocomplete="off"></label>
+    <label class="search" style="display:block;margin-top:16px">${icon('search')}<input id="pb-q" type="search" placeholder="Search charges" aria-label="Search charges" autocomplete="off"></label>
     <div class="sheet-label" id="pb-label">Likely charges</div>
     <div class="rows sheet-rows" id="pb-list"><div class="meta">Loading…</div></div>
     <div style="display:flex;gap:8px;margin-top:16px"><button class="btn secondary" id="pb-cancel" style="flex:1">Cancel</button></div>`);
   const list = s.querySelector('#pb-list');
-  const row = (c) => `<button type="button" class="row" data-pick="${esc(c.id)}">${tile(c)}
+  // already paid back in full: still listed by a search, greyed out
+  const full = (c) => c.paid_back > 0 && c.paid_back >= c.amount - 0.01;
+  const row = (c) => `<button type="button" class="row" data-pick="${esc(c.id)}"${full(c) ? ' style="opacity:.5"' : ''}>${tile(c)}
     <span class="grow"><span class="title ellipsis" style="display:block">${esc(nice(c.merchant || c.name))}${c.split_of ? ` · ${esc(c.category)}` : ''}${c.like_last_time ? '<span class="tag">Like last time</span>' : ''}${c.pending ? '<span class="tag">pending</span>' : ''}</span>
-      <span class="tx-meta"><span class="tx-date">${esc(shortDay(c.date))}</span><span class="chip-cat" style="--c:${catColor(c.category)}">${esc(c.category)}</span>${c.share && c.share !== 'all' ? `<span class="tx-date">${esc(c.share)} of it</span>` : ''}${acctChip(c)}</span></span>
+      <span class="tx-meta"><span class="tx-date">${esc(shortDay(c.date))}</span><span class="chip-cat" style="--c:${catColor(c.category)}">${esc(c.category)}</span>${c.share && c.share !== 'all' ? `<span class="tx-date">${esc(c.share)} of it</span>` : ''}${c.paid_back > 0 ? `<span class="tx-date">${esc(fmt(c.paid_back))} of ${esc(fmt(c.amount))} paid back</span>` : ''}${acctChip(c)}</span></span>
     <span class="amount">${txAmt(c.amount)}</span></button>`;
   let seq = 0;
   const load = async (q) => {
@@ -2166,9 +2190,11 @@ function splitEditor(p, existing, cats, done, { addShared = false } = {}) {
   const total = Math.round(Math.abs(p.amount) * 100);
   const restCat = p.category;
   const name = nice(p.merchant || p.name);
-  let rows = existing.filter((x) => !x.rest).map((x) => ({
-    category: x.category, mode: x.pct != null ? '%' : '$', value: x.pct != null ? String(x.pct) : Math.abs(x.amount).toFixed(2),
-  }));
+  // exact: { value, n } when the value shown is rounded and stands for n (a percent from $100.00 is 16.2167…%)
+  const pctText = (n) => String(Math.round(n * 100) / 100);
+  let rows = existing.filter((x) => !x.rest).map((x) => (x.pct != null
+    ? { category: x.category, mode: '%', value: pctText(x.pct), exact: { value: pctText(x.pct), n: x.pct } }
+    : { category: x.category, mode: '$', value: Math.abs(x.amount).toFixed(2) }));
   const fresh = () => ({ category: cats.find((c) => c !== restCat && !['Income', 'Transfer', SHARED].includes(c) && !rows.some((r) => r.category === c)) || restCat, mode: '$', value: '' });
   // "Shared with Jane" on a split charge: her piece is half, or what the other pieces leave when that's less
   if (addShared) {
@@ -2188,15 +2214,31 @@ function splitEditor(p, existing, cats, done, { addShared = false } = {}) {
     <div style="display:flex;gap:8px;margin-top:16px"><button class="btn secondary" id="sp-cancel" style="flex:1">Cancel</button><button class="btn" id="sp-save" style="flex:2">Save</button></div>`);
   const list = s.querySelector('#sp-list');
   const save = s.querySelector('#sp-save');
-  const num = (r) => (r.value.trim() === '' ? NaN : Number(r.value.replace(/[$,%\s]/g, '')));
+  // a plain number: an optional leading $, thousands commas only where they belong, an optional trailing %
+  const parse = (v) => {
+    const m = /^\$?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)%?$/.exec(v.trim());
+    return m ? Number(m[1].replace(/,/g, '')) : NaN;
+  };
+  const num = (r) => (r.exact && r.exact.value === r.value ? r.exact.n : parse(r.value));
   const centsOf = (r) => (r.mode === '%' ? Math.round(total * num(r) / 100) : Math.round(num(r) * 100));
+  // each piece's cents as planSplit (src/split.js) works them out: up to a cent per percent piece over or under
+  // the total is rounding (50% + 50% of $58.57), and the last percent piece takes it
+  const plan = () => {
+    const cents = rows.map(centsOf);
+    let rest = total - cents.reduce((t, c) => t + c, 0);
+    const pcts = rows.map((r, i) => (r.mode === '%' ? i : -1)).filter((i) => i >= 0);
+    const last = pcts[pcts.length - 1];
+    if (rest && Math.abs(rest) <= pcts.length && cents[last] + rest > 0 && (rest < 0 || rows.length > 1)) { cents[last] += rest; rest = 0; }
+    return { cents, rest };
+  };
   // what's left for the charge's own category, and why Save is off (null when it's on)
   const check = () => {
     if (!rows.length) return { rest: total, why: 'Add a piece' };
-    if (rows.some((r) => !Number.isFinite(num(r)))) return { rest: null, why: 'Enter an amount for each piece' };
+    if (rows.some((r) => r.value.trim() === '')) return { rest: null, why: 'Enter an amount for each piece' };
+    if (rows.some((r) => !Number.isFinite(num(r)))) return { rest: null, why: 'Enter a plain amount, like 25.50 or 25%' };
     if (rows.some((r) => r.mode === '%' && num(r) >= 100)) return { rest: null, why: 'A piece must be less than 100%' };
     if (rows.some((r) => !(centsOf(r) > 0))) return { rest: null, why: 'Each piece must be more than $0' };
-    const rest = total - rows.reduce((t, r) => t + centsOf(r), 0);
+    const { rest } = plan();
     if (rest < 0) return { rest, why: `The pieces add up to ${fmt(-rest / 100)} more than the total` };
     if (rows.length + (rest > 0 ? 1 : 0) < 2) return { rest, why: 'Split it into at least 2 pieces' };
     return { rest, why: null };
@@ -2208,9 +2250,11 @@ function splitEditor(p, existing, cats, done, { addShared = false } = {}) {
       : `<span class="grow meta">${rest === 0 ? 'Nothing left over' : 'Over the total'}</span>`;
     s.querySelector('#sp-why').textContent = why || '';
     save.disabled = Boolean(why);
+    const { cents } = plan();
     rows.forEach((r, i) => {
       const hint = list.querySelector(`[data-hint="${i}"]`);
-      if (hint) hint.textContent = r.mode === '%' && Number.isFinite(num(r)) && centsOf(r) > 0 ? `= ${fmt(centsOf(r) / 100)}` : '';
+      if (hint) hint.textContent = r.mode === '%' && Number.isFinite(num(r)) && cents[i] > 0 ? `= ${fmt(cents[i] / 100)}` : '';
+      list.querySelector(`[data-val="${i}"]`)?.setAttribute('aria-invalid', String(r.value.trim() !== '' && !Number.isFinite(num(r))));
     });
   };
   const paint = () => {
@@ -2235,10 +2279,15 @@ function splitEditor(p, existing, cats, done, { addShared = false } = {}) {
     else if (b.dataset.mode != null) {
       const r = rows[Number(b.dataset.mode)];
       if (r.mode === b.dataset.to) return;
-      // keep the same money: $25 of $100 becomes 25%, and back
-      const c = Number.isFinite(num(r)) ? centsOf(r) : NaN;
+      // keep the same money: $25 of $100 becomes 25%, and back. The value shown is rounded, the exact one is kept
+      // until it's edited, so $100.00 -> 16.22% -> $100.00
+      const n = num(r);
       r.mode = b.dataset.to;
-      if (Number.isFinite(c) && c > 0) r.value = r.mode === '%' ? String(Math.round(c / total * 10000) / 100) : (c / 100).toFixed(2);
+      if (Number.isFinite(n) && n > 0) {
+        const to = r.mode === '%' ? n * 10000 / total : total * n / 10000;
+        r.value = r.mode === '%' ? pctText(to) : to.toFixed(2);
+        r.exact = { value: r.value, n: to };
+      }
       paint();
     }
   };
@@ -2376,7 +2425,7 @@ function sharedSettings(settings) {
         : 'Track who owes whom with one person: shared charges count only your share, and her Zelles settle up on their own.'}</p>
       <label><span class="sheet-label" style="margin-top:0">Her name</span><input id="p-name" maxlength="40" placeholder="Jane" autocomplete="off" value="${esc(settings.partnerName || '')}"></label>
       <label><span class="sheet-label">Name on her Zelles</span><input id="p-zelle" maxlength="200" placeholder="JANE DOE" autocomplete="off" value="${esc(settings.partnerZelleNames || '')}"></label>
-      <div class="meta" style="margin-top:4px">As it appears in the bank's description; separate several with commas</div>
+      <div class="meta" style="margin-top:4px">As it appears in the bank's description, in any word order; separate several with commas</div>
       <label><span class="sheet-label">Count from</span><input type="date" id="p-since" value="${esc(settings.partnerSince || firstOfMonth)}"></label>
       <div style="display:flex;gap:8px;margin-top:16px">${on ? '<button class="btn danger" id="p-stop">Stop tracking</button>' : ''}
         <button class="btn" id="p-save" style="flex:1">${on ? 'Save' : 'Start tracking'}</button></div>

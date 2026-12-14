@@ -300,8 +300,11 @@ export function paybackStatements(db) {
     followSplits(db),
     db.prepare(`UPDATE transactions SET category = COALESCE(json_extract(payback_was, '$.category'), category),
         user_category = COALESCE(json_extract(payback_was, '$.user_category'), 0),
-        budget_date = json_extract(payback_was, '$.budget_date'), payback_of = NULL, payback_was = NULL,
-        label_id = NULL, label_manual = 0
+        budget_date = json_extract(payback_was, '$.budget_date'),
+        label_id = (SELECT l.id FROM labels l WHERE l.id = json_extract(payback_was, '$.label_id')),
+        label_manual = CASE WHEN EXISTS (SELECT 1 FROM labels l WHERE l.id = json_extract(payback_was, '$.label_id'))
+          THEN COALESCE(json_extract(payback_was, '$.label_manual'), 0) ELSE 0 END,
+        payback_of = NULL, payback_was = NULL
       WHERE payback_of IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transactions c WHERE c.id = transactions.payback_of)`),
     db.prepare(`UPDATE transactions AS z SET category = c.category, budget_date = COALESCE(c.budget_date, c.date)
       FROM transactions c
