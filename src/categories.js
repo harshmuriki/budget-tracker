@@ -33,10 +33,12 @@ export const GROUPS = [
   { key: 'Everything else', bucket: 'Living', color: '#8d8d8d', cats: ['Health', 'Personal Care', 'Education', 'Services', 'Gifts & Charity', 'Fees', 'Other'] },
 ];
 export const BUDGET_KEYS = BUCKETS.map((b) => `bucket:${b.key}`);
+// A category's own limit (in place of its automatic share); 0 puts it back to automatic
+export const CATEGORY_LIMIT_KEYS = GROUPS.filter((g) => g.overview !== false).flatMap((g) => g.cats.map((c) => `cat:${c}`));
 
 /**
  * Split each bucket's budget across its categories by average spend.
- * limits: { 'bucket:Living': 2000 }, averages: { Dining: 400, ... } -> { Dining: 812.5, ... }
+ * limits: { 'bucket:Living': 2000, 'cat:Dining': 300 }, averages: { Dining: 400, ... } -> { Dining: 812.5, ... }
  */
 export function allocate(limits, averages) {
   const out = {};
@@ -45,8 +47,13 @@ export function allocate(limits, averages) {
     if (!L) continue;
     // a group kept off the Overview and Budgets (People) gets no share; its spending still counts in the bucket
     const cats = GROUPS.filter((g) => g.bucket === b.key && g.overview !== false).flatMap((g) => g.cats);
-    const sum = cats.reduce((s, c) => s + Math.max(averages[c] || 0, 0), 0);
-    for (const c of cats) out[c] = sum ? (L * Math.max(averages[c] || 0, 0)) / sum : L / cats.length;
+    // a category with its own limit ('cat:Dining') keeps it; the rest share what's left of the bucket
+    const own = cats.filter((c) => limits[`cat:${c}`] > 0);
+    for (const c of own) out[c] = limits[`cat:${c}`];
+    const rest = cats.filter((c) => !own.includes(c));
+    const left = Math.max(0, L - own.reduce((s, c) => s + out[c], 0));
+    const sum = rest.reduce((s, c) => s + Math.max(averages[c] || 0, 0), 0);
+    for (const c of rest) out[c] = sum ? (left * Math.max(averages[c] || 0, 0)) / sum : left / rest.length;
   }
   return out;
 }

@@ -532,6 +532,9 @@ aside#side { display: none; }
 .cat-line .dot { width: 8px; height: 8px; }
 .cat-line .num { color: var(--ink); }
 .cat-line .of { color: var(--ink-3); }
+.cat-limit { flex: none; }
+.cat-limit > span { left: 8px; font-size: 13px; }
+.cat-limit input { width: 76px; height: 32px; padding-left: 20px; font-size: 14px; }
 .cat-list li.zero, .cat-list li.zero .num { color: var(--ink-3); }
 .mini-bar { height: 4px; border-radius: 2px; background: var(--track); margin: 6px 0 0 18px; overflow: hidden; }
 .mini-bar span { display: block; height: 100%; border-radius: 2px; background: var(--ink-3); }

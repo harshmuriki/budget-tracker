@@ -292,7 +292,6 @@ const NAV = [
   ['activity', 'Activity', '/activity'],
   ['budgets', 'Budgets', '/budgets'],
   ['recurring', 'Recurring', '/recurring'],
-  ['accounts', 'Accounts', '/accounts'],
   ['cards', 'Which card?', '/cards'],
   ['investments', 'Investments', '/investments'],
 ];
@@ -302,11 +301,11 @@ function renderNav(active) {
   side.hidden = false; tabs.hidden = false;
   side.querySelector('.side-nav').innerHTML = [...NAV, ['settings', 'Settings', '/settings']]
     .map(([k, label, href]) => `<a href="${href}" class="${k === active ? 'on' : ''}" ${k === active ? 'aria-current="page"' : ''}>${icon(k)}${label}</a>`).join('');
-  // iPhone: Overview, Budgets, the center chooser (Activity, Recurring, Accounts), Investments, Settings
+  // iPhone: Overview, Budgets, the center chooser (Activity, Recurring, Which card?), Investments, Settings; Accounts opens from Settings
   const tab = ([k, label, href]) => `<a href="${href}" class="${k === active ? 'on' : ''}" ${k === active ? 'aria-current="page"' : ''}>${icon(k)}<span>${label}</span></a>`;
   const hubOn = HUB.find(([k]) => k === active);
   tabs.innerHTML = [TABS[0], TABS[1]].map(tab).join('')
-    + `<button type="button" id="hub-tab" class="hub ${hubOn ? 'on' : ''}" aria-haspopup="menu" aria-expanded="false" aria-label="${hubOn ? `${hubOn[1]}, choose a page` : 'Activity, Recurring, Accounts, Which card?'}">
+    + `<button type="button" id="hub-tab" class="hub ${hubOn ? 'on' : ''}" aria-haspopup="menu" aria-expanded="false" aria-label="${hubOn ? `${hubOn[1]}, choose a page` : 'Activity, Recurring, Which card?'}">
         <span class="hub-btn">${icon(hubOn ? hubOn[0] : 'grid')}</span><span>${hubOn ? hubOn[1] : 'Browse'}</span></button>`
     + [TABS[2], TABS[3]].map(tab).join('');
   document.getElementById('hub-tab').onclick = () => toggleHub(active);
@@ -323,7 +322,6 @@ const TABS = [
 const HUB = [
   ['activity', 'Activity', '/activity', 'Every transaction'],
   ['recurring', 'Recurring', '/recurring', 'Subscriptions and bills'],
-  ['accounts', 'Accounts', '/accounts', 'Cards and balances'],
   ['cards', 'Which card?', '/cards', 'Best card for a purchase'],
 ];
 
@@ -2495,15 +2493,20 @@ async function renderBudgets() {
     if (st === 'ok') return `<span class="status ok">${fmt(lim - s)} left</span>`;
     return '<span class="status sec">No budget set</span>';
   };
+  // With a budget set, each category's limit is a box: empty shows its automatic share (the placeholder),
+  // a number is its own limit, and the other categories in that budget share what's left
   const catRow = (c) => {
     const pct = c.limit ? c.spent / c.limit : 0;
     const st = statusOf(c.spent, c.limit);
+    const own = c.own ? String(c.limit) : '';
     return `<li class="${c.spent || c.limit ? '' : 'zero'}">
-      <div class="cat-line"><span class="dot" style="background:${catColor(c.category)}"></span><span class="grow">${esc(c.category)}</span>
-        <span class="num">${fmt(c.spent)}</span>${c.limit ? `<span class="num of">/ ${fmt(c.limit)}</span>` : ''}</div>
+      <div class="cat-line"><span class="dot" style="background:${catColor(c.category)}"></span><span class="grow ellipsis">${esc(c.category)}</span>
+        <span class="num">${fmt(c.spent)}</span>${c.limit != null ? `<span class="num of">/</span>
+        <span class="money-wrap cat-limit"><span aria-hidden="true">$</span><input data-b="cat:${esc(c.category)}" data-init="${own}" inputmode="decimal" placeholder="${Math.round(c.limit)}" value="${own}" aria-label="${esc(c.category)} limit for ${esc(monthName(ov.month))} in dollars, empty for automatic"></span>` : ''}</div>
       ${c.limit ? `<div class="mini-bar ${st}"><span style="width:${Math.max(0, Math.min(pct, 1)) * 100}%"></span></div>` : ''}</li>`;
   };
 
+  const ownSum = (key) => ov.groups.filter((g) => g.bucket === key).flatMap((g) => g.cats).filter((c) => c.own).reduce((s, c) => s + c.limit, 0);
   const bucketCard = (b) => {
     const gs = ov.groups.filter((g) => g.bucket === b.key);
     // Bills ring shows categories; Living ring shows groups
@@ -2528,6 +2531,7 @@ async function renderBudgets() {
         <div class="meta" style="margin:2px 0 8px">${COVERS[b.key]}</div>
         <div class="gcard-fig"><b class="num">${fmt(b.spent)}</b> <span class="sec">spent${b.limit ? ` of ${fmt(b.limit)}` : ' this month'}</span></div>
         ${words(b.spent, b.limit)}
+        ${b.limit && ownSum(b.key) > b.limit ? `<div class="meta neg" style="margin-top:6px">Categories you set add up to ${fmt(ownSum(b.key))}, more than this budget</div>` : ''}
         <label class="limit-field" style="margin-top:16px"><span class="limit-label">Budget for ${esc(monthShort)}</span>
           <span class="money-wrap"><span aria-hidden="true">$</span><input data-b="bucket:${esc(b.key)}" inputmode="decimal" placeholder="${Math.round(b.average) || 0}" value="${b.limit || ''}" aria-label="${esc(b.key)} budget for ${esc(monthName(ov.month))} in dollars"></span></label>
         <div class="meta since">${sinceNote(`bucket:${b.key}`)}</div>
@@ -2562,7 +2566,7 @@ async function renderBudgets() {
     <div class="buckets">${ov.buckets.map(bucketCard).join('')}</div>
     ${budgetIncomeCard(ov, incomeNote())}
     <p class="auto-note">${icon('budgets')}<span>${anyLimit
-      ? 'Category limits are set for you: each one gets a share of its budget in proportion to what you usually spend there.'
+      ? 'Each category gets a share of its budget in proportion to what you usually spend there (the gray amounts). Type a limit to set one yourself; the rest share what\'s left. Clear it to go back to automatic.'
       : 'Set your Living and Bills budgets above. Every category below then gets its own limit automatically, based on what you usually spend.'}</span></p>
 
     <h2 class="section-title">Living</h2>
@@ -2586,7 +2590,11 @@ async function renderBudgets() {
   document.getElementById('save').onclick = async () => {
     // saved for this month; later months follow unless they have their own
     const body = { month: ov.month };
-    $app.querySelectorAll('input[data-b]').forEach((i) => (body[i.dataset.b] = i.value ? Number(i.value) : 0));
+    // category boxes only when changed, so saving a budget doesn't pin every category's limit
+    $app.querySelectorAll('input[data-b]').forEach((i) => {
+      if ('init' in i.dataset && i.value.trim() === i.dataset.init) return;
+      body[i.dataset.b] = i.value ? Number(i.value) : 0;
+    });
     try { await api('/api/budgets', { method: 'PUT', body }); toast(`Saved for ${monthName(ov.month)} on`); route(); } catch (e) { toast(e.message); }
   };
   // month control, same as the Overview
@@ -2818,7 +2826,7 @@ async function renderCards() {
 }
 
 async function renderAccounts() {
-  renderNav('accounts');
+  renderNav('settings'); // Accounts lives inside Settings
   const { items, accounts, holdings, netWorth } = await api('/api/accounts');
   const instOf = Object.fromEntries(items.map((i) => [i.item_id, i.institution]));
   // Banks in a fixed order (Amex, then Bank of America, then the rest, investments last);
@@ -2834,7 +2842,7 @@ async function renderAccounts() {
   accounts.sort((a, b) => (itemPos[a.item_id] ?? 99) - (itemPos[b.item_id] ?? 99) || (order[a.type] ?? 9) - (order[b.type] ?? 9));
   const visible = accounts.filter((a) => !a.hidden);
 
-  $app.innerHTML = `${pageHead('Accounts', { right: `<a class="icon-btn" href="/settings" aria-label="Settings">${icon('settings')}</a>` })}
+  $app.innerHTML = `${pageHead('Accounts', { back: ['Settings', '/settings'] })}
     <div class="stats fade-in">
       <div class="card stat tint-teal"><div class="small sec">Net worth</div><div class="figure" data-count="${netWorth.total}">${fmt(netWorth.total)}</div></div>
       <div class="card stat tint-pos"><div class="small sec">Assets</div><div class="figure" data-count="${netWorth.assets}">${fmt(netWorth.assets)}</div></div>
@@ -3164,6 +3172,9 @@ async function renderSettings() {
     <span class="switch"><input type="checkbox" data-set="${key}" ${settings[key] === '1' ? 'checked' : ''}><span></span></span></label>`;
 
   $app.innerHTML = `${pageHead('Settings')}
+    <section class="card"><div class="rows">
+      <a class="row" href="/accounts">${icon('accounts', 'lead')}<span class="grow">Accounts<span class="meta" style="display:block">Cards, balances and bank connections</span></span>${icon('right')}</a>
+    </div></section>
     <div class="section-title">Email alerts</div>
     <section class="card"><div class="rows">
       ${toggle('budgetAlerts', 'Budget alerts', 'At 80% of a budget and when you go over')}
