@@ -12,7 +12,7 @@ import { oidcEnabled, sessionUser, handleAuth } from './oidc.js';
 import { P2P, categorize, isPeerPayment, p2pOf } from './categories.js';
 import { paybackStatements } from './sync.js';
 import { listLabels, saveLabel, deleteLabel, setTxLabel, followLabels } from './labels.js';
-import { savePartner, sharedView, addEntry, updateEntry, deleteEntry } from './shared.js';
+import { savePartner, sharedView, addEntry, updateEntry, deleteEntry, sharedCategoryError } from './shared.js';
 import { planSplit, enteredFrom, splitParent, splitStatements, unsplitStatements, checkSplittable, isRest, pieceNo } from './split.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -220,6 +220,9 @@ route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
   const { category, applyToMerchant, countIn } = await req.json();
   if (category !== undefined && !CATEGORIES.includes(category)) return json({ error: 'Unknown category' }, 400);
   if (countIn !== undefined && !isMonth(countIn)) return json({ error: 'countIn must be YYYY-MM' }, 400);
+  // Shared, Income and Transfer only where they fit (src/shared.js sharedCategoryError)
+  const sharedError = category && await sharedCategoryError(env.DB, params.id, category);
+  if (sharedError) return json({ error: sharedError }, 400);
   const tx = await first(env.DB, 'SELECT id, merchant, date, category, payback_of, split_of, is_split, shared_entry FROM transactions WHERE id=?', params.id);
   if (!tx) return json({ error: 'Not found' }, 404);
   // a Zelle linked to the charge it pays back takes that charge's category and month

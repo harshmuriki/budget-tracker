@@ -1862,6 +1862,12 @@ function editTx(t, cats, done) {
   if (t.shared_entry && t.category === SHARED) return openEntry(entryOfRow(t), done);
   // a Zelle with your partner that settles up (the rule moved it to Shared, or you did)
   const settle = t.category === SHARED && !t.shared_entry;
+  // any Zelle can settle up with her by your pick, even when its name doesn't match hers
+  const zelle = !t.shared_entry && (settle || t.category === 'Zelle & Venmo' || Boolean(p2pOf(t)) || P2P_RE.test(`${t.merchant || ''} ${t.name || ''}`));
+  const canSettle = Boolean(partner) && zelle && !settle && !t.payback_of;
+  // your share of what she paid stays spending; plain Shared is a settle-up, so only Zelles offer it
+  const gridCats = t.shared_entry ? cats.filter((c) => !['Income', 'Transfer', SHARED].includes(c))
+    : zelle ? cats : cats.filter((c) => c !== SHARED || c === t.category);
   let chosen = t.category;
   const name = nice(t.merchant || t.name);
   // Zelle and Venmo are many people, so one payment's category shouldn't become all of theirs
@@ -1882,6 +1888,7 @@ function editTx(t, cats, done) {
     ${settle ? `<div class="sheet-label">Settles up</div>
       <div class="payback-row"><span class="grow small sec">Counts toward what you and ${esc(partner ? partner.name : 'your partner')} owe each other, not spending</span>
         <button type="button" class="btn secondary" id="not-settle">Not a settle-up</button></div>` : ''}
+    ${canSettle ? `<button type="button" class="btn secondary full" id="settle-btn" style="margin-top:12px">Settle up with ${esc(partner.name)}</button>` : ''}
     ${isZelleIn(t) && !settle ? `<div class="sheet-label">Pays back</div>${t.payback_of
     ? `<div class="payback-row"><span class="grow ellipsis">${esc(nice(t.payback_merchant || 'A charge'))}</span>
         <button type="button" class="btn secondary" id="pb-pick">Change</button><button type="button" class="btn danger" id="pb-unlink">Unlink</button></div>`
@@ -1890,7 +1897,7 @@ function editTx(t, cats, done) {
     ${t.paid_back > 0 ? `<div class="sheet-label">Paid back ${esc(fmt(t.paid_back))} of ${esc(fmt(t.amount))}</div><div class="rows sheet-rows" id="paybacks"><div class="meta">Loading…</div></div>` : ''}
     ${t.payback_of ? `<div class="meta" style="margin:8px 0 16px">Its category and the month it counts in follow the charge, so the charge counts net of it. Unlink it to change them.</div>` : `
     <div class="sheet-label">Category</div>
-    <div class="cat-grid">${cats.map((c) => `<button type="button" data-c="${esc(c)}" class="${c === t.category ? 'on' : ''}">${dot(c)}<span class="ellipsis">${esc(c)}</span></button>`).join('')}</div>
+    <div class="cat-grid">${gridCats.map((c) => `<button type="button" data-c="${esc(c)}" class="${c === t.category ? 'on' : ''}">${dot(c)}<span class="ellipsis">${esc(c)}</span></button>`).join('')}</div>
     ${t.shared_entry ? '' : `<label class="check-row"><span class="grow">Use for every ${p2p ? 'payment through' : 'purchase from'} ${esc(name)}</span>
       <span class="switch"><input type="checkbox" id="always" ${t.merchant && !p2p ? 'checked' : ''}><span></span></span></label>`}
     <div class="sheet-label">Counts in</div>
@@ -1955,6 +1962,13 @@ function editTx(t, cats, done) {
     try {
       await api(`/api/transactions/${encodeURIComponent(t.id)}`, { method: 'PATCH', body: { category: 'Zelle & Venmo' } });
       closeSheet(); toast('Back in Zelle & Venmo'); done();
+    } catch (e) { toast(e.message); }
+  });
+  // Settle up: this Zelle counts toward what you owe each other, picked by you, so it stays that way
+  s.querySelector('#settle-btn')?.addEventListener('click', async () => {
+    try {
+      await api(`/api/transactions/${encodeURIComponent(t.id)}`, { method: 'PATCH', body: { category: SHARED } });
+      closeSheet(); toast(`Settles up with ${partner.name}`); done();
     } catch (e) { toast(e.message); }
   });
   // Paid back: a Zelle picks the charge it pays back; a charge lists the Zelles paying it back
@@ -2411,7 +2425,7 @@ function sharedSettings(settings) {
         : 'Track who owes whom with one person: shared charges count only your share, and her Zelles settle up on their own.'}</p>
       <label><span class="sheet-label" style="margin-top:0">Her name</span><input id="p-name" maxlength="40" placeholder="Jane" autocomplete="off" value="${esc(settings.partnerName || '')}"></label>
       <label><span class="sheet-label">Name on her Zelles</span><input id="p-zelle" maxlength="200" placeholder="JANE DOE" autocomplete="off" value="${esc(settings.partnerZelleNames || '')}"></label>
-      <div class="meta" style="margin-top:4px">As it appears in the bank's description; separate several with commas</div>
+      <div class="meta" style="margin-top:4px">As it appears in the bank's description, in any word order; separate several with commas</div>
       <label><span class="sheet-label">Count from</span><input type="date" id="p-since" value="${esc(settings.partnerSince || firstOfMonth)}"></label>
       <div style="display:flex;gap:8px;margin-top:16px">${on ? '<button class="btn danger" id="p-stop">Stop tracking</button>' : ''}
         <button class="btn" id="p-save" style="flex:1">${on ? 'Save' : 'Start tracking'}</button></div>
