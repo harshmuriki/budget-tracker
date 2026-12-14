@@ -1,5 +1,6 @@
 import { all, first, localDate, monthOf, addMonths, daysInMonth, budgetsFor, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED, NOT_EXCLUDED, NOT_SPLIT } from './db.js';
-import { NON_SPEND, GROUPS, BUCKETS, allocate } from './categories.js';
+import { NON_SPEND, NON_SPEND_SQL, GROUPS, BUCKETS, allocate } from './categories.js';
+import { partnerOf, sharedBalance } from './shared.js';
 
 // Spending = card/bank transactions on visible accounts, excluding income and transfers.
 // Spending is dated by COUNT_DATE, so a payment you moved to another month counts there.
@@ -34,7 +35,7 @@ async function dailyLiving(db, month) {
 }
 
 export async function netWorth(db) {
-  const accts = await all(db, 'SELECT type, current FROM accounts WHERE hidden=0');
+  const accts = await all(db, "SELECT type, current FROM accounts WHERE hidden=0 AND subtype IS NOT 'partner'"); // not what your partner paid
   let assets = 0;
   let liabilities = 0;
   for (const a of accts) {
@@ -56,7 +57,7 @@ export async function overview(env, month) {
   const isCurrent = month === thisMonth;
   const dayNum = isCurrent ? Number(today.slice(8)) : daysInMonth(month);
 
-  const [byCat, budgets, prevToDate, cumulative, prevCumulative, merchants, nw, items] = await Promise.all([
+  const [byCat, budgets, prevToDate, cumulative, prevCumulative, merchants, nw, items, partner] = await Promise.all([
     spendByCategory(db, `${month}-01`, `${month}-31`),
     budgetsFor(db, month),
     spendByCategory(db, `${prev}-01`, `${prev}-${String(Math.min(dayNum, daysInMonth(prev))).padStart(2, '0')}`),
@@ -68,6 +69,7 @@ export async function overview(env, month) {
              GROUP BY t.merchant ORDER BY spent DESC LIMIT 5`, ...NON_SPEND, `${month}-01`, `${month}-31`),
     netWorth(db),
     all(db, 'SELECT item_id, institution, kind, status, last_error, last_sync FROM items'),
+    partnerOf(db),
   ]);
 
   // Money in: this month's deposits by source, last month's total, and the 3-month average
@@ -96,6 +98,8 @@ export async function overview(env, month) {
   const spent = round(byCat.reduce((s, c) => s + c.spent, 0));
   const averages = await categoryAverages(env, month);
   const { groups, buckets, totalBudget } = budgetModel(byCat, limits, averages);
+  // who owes whom with your partner (src/shared.js), when you track it: positive = she owes you
+  const shared = partner ? { name: partner.name, balance: await sharedBalance(db, partner) } : null;
   return {
     month, today, isCurrent, dayNum, daysInMonth: daysInMonth(month), budgetSince: since, plannedIncome: limits.income || null,
     spent, totalBudget, groups, buckets, income: round(incomeSources.reduce((s, r) => s + r.amount, 0)),
@@ -109,7 +113,7 @@ export async function overview(env, month) {
       .filter((r) => r.amount > 0 && !incomeSources.some((c) => c.merchant === r.merchant))
       .map((r) => ({ ...r, expectedDate: `${month}-${String(Math.min(Number(r.lastDate.slice(8)), daysInMonth(month))).padStart(2, '0')}` }))
       .sort((a, b) => (a.expectedDate < b.expectedDate ? -1 : 1)) : [],
-    topMerchants: merchants, netWorth: nw, items,
+    topMerchants: merchants, netWorth: nw, items, shared,
     lastSync: items.map((i) => i.last_sync).filter(Boolean).sort().pop() || null,
   };
 }
@@ -190,7 +194,7 @@ export async function recurring(env) {
     `SELECT t.merchant, t.date, t.amount, t.category, ${LOGO_SQL} AS logo, p.tile_color AS tile_color, p.icon_url AS icon,
             a.name AS account, a.mask, a.type AS account_type, a.color AS account_color FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
      WHERE a.type IN ('credit','depository') AND a.hidden=0 AND t.amount > 0 AND t.pending=0 AND ${NOT_SPLIT}
-       AND t.category NOT IN ('Transfer','Income') AND t.date >= ? ORDER BY t.date`, since);
+       AND t.category NOT IN (${NON_SPEND_SQL}) AND t.date >= ? ORDER BY t.date`, since);
 
   // merchants you marked "Not recurring"
   const hiddenRows = await all(db, 'SELECT merchant FROM recurring_hidden ORDER BY merchant COLLATE NOCASE');

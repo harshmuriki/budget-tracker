@@ -2,7 +2,7 @@
 import { all } from './db.js';
 import { matchCard, cardJson } from './cards.js';
 import { savedPerks } from './research.js';
-import { CATEGORIES, NON_SPEND } from './categories.js';
+import { CATEGORIES, NON_SPEND, NON_SPEND_SQL } from './categories.js';
 
 // Ranking goes through OpenAI's Decisions API: it picks among given options and returns probabilities,
 // so the model only judges which of a card's earn rules applies; the values themselves are plain arithmetic.
@@ -60,7 +60,7 @@ export async function rankCards(env, purchase) {
   const history = [];
   for (const w of words) {
     const rows = await all(env.DB, `SELECT merchant, category, COUNT(*) AS n FROM transactions
-      WHERE merchant LIKE ? AND category NOT IN ('Income', 'Transfer') AND is_split IS NOT 1 GROUP BY merchant, category ORDER BY n DESC LIMIT 3`, `%${w}%`);
+      WHERE merchant LIKE ? AND category NOT IN (${NON_SPEND_SQL}) AND is_split IS NOT 1 GROUP BY merchant, category ORDER BY n DESC LIMIT 3`, `%${w}%`);
     history.push(...rows);
   }
   const hint = history.length

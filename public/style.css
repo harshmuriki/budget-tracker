@@ -335,6 +335,7 @@ aside#side { display: none; }
 .tx-meta .tag.link { flex: none; margin-left: 0; color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
 /* A Zelle's sheet: the charge it pays back, with Change and Unlink */
 .payback-row { display: flex; align-items: center; gap: 8px; }
+.payback-row .btn { flex: none; white-space: nowrap; }
 /* A split charge's sheet: the piece you tapped is marked */
 .split-pieces .row.on { background: var(--raised); }
 /* The split editor: each piece is a category, an amount with $ / %, and a remove button; the rest line under them */
@@ -376,6 +377,14 @@ aside#side { display: none; }
 .label-picks { display: flex; flex-wrap: wrap; gap: 6px; }
 .label-picks button { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 16px; background: var(--raised); color: var(--ink-2); font-size: 13px; font-weight: 500; max-width: 100%; }
 .label-picks button[aria-pressed="true"] { background: var(--card); color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--accent); }
+
+/* ---------- shared with your partner ---------- */
+.shared-card { display: flex; align-items: center; gap: 12px; padding: 16px 20px; color: inherit; text-decoration: none; }
+.shared-card .grow { flex: 1; min-width: 0; }
+.shared-card .chev { color: var(--ink-3); width: 18px; height: 18px; flex: none; }
+.shared-line { display: block; font-size: 17px; line-height: 24px; font-weight: 500; margin-top: 2px; }
+.shared-big { font-size: 24px; line-height: 32px; font-weight: 500; margin: 4px 0 8px; }
+.shared-settings label { display: block; }
 
 /* ---------- budget bar ---------- */
 .bar { position: relative; height: 6px; border-radius: 3px; background: var(--track); margin-top: 8px; }

@@ -21,6 +21,7 @@ Everything runs on free tiers:
 - **Overview:** a daily allowance for the rest of the month, income against plan, the Living and Bills budgets broken down by group, and spending by month.
 - **Budgets:** Living and Bills limits and expected income, set per month, with your recent averages as a guide.
 - **Activity:** every transaction, with search, category, date range (presets or a custom range) and sorting. A chart sums up what's in view. Every filter is in the URL, so Back and Forward work. Tap a transaction to change its category, optionally for every purchase from that merchant. Pairs show as one row: rent paid through Bilt (the rent charge and the bank payment that clears it the same day) is one charge marked "paid from bank", and a charge refunded in full is struck through and marked "refunded", with the refund folded into it.
+- **Shared with your partner:** mark a charge as shared (50/50 or any split) and only your share counts; add what she paid; her Zelles (and yours to her) settle up on their own. An Overview card shows who owes whom, with the history behind it.
 - **Recurring:** subscriptions and bills on a calendar, with the next expected charge.
 - **Accounts:** balances, connection status and a reconnect button.
 - **Which card?:** say what you're buying ("walmart", "Frontier flight to Denver") and get your cards ranked best to worst by the value you'd get back, points or cash, from each card's public benefits, looked up on the web every 30 days (or with **Look up perks**). Uses the OpenAI API.
@@ -28,14 +29,12 @@ Everything runs on free tiers:
 - **Email:** at 80% and 100% of a budget, for large charges (default over $200), a Monday weekly summary and an optional daily digest.
 - **Sync:** every 2 hours on the server, whenever you open the app and the data is over 30 minutes old, or with the Sync button.
 
-## Planned features
+## Future plans
 
-Not built yet. New features are on hold while the app is cleaned up; these come after.
+Not built yet.
 
 - **Hide a transaction:** keep a transaction out of spending and budgets without deleting it, e.g. a purchase made for someone else or a one-off that shouldn't skew the averages.
-- **Split a transaction:** divide one charge across several categories or months, e.g. a Costco run that's part Groceries and part Household.
-- **Link Zelle payments to a transaction:** attach money a friend sends you (Zelle or Venmo) to the charge it pays back, so a shared dinner counts only your part.
-- **Labels for trips and events:** tag transactions with a label like "Denver trip" and see the total for that label, across categories and months.
+- **Accounts for two people:** you and your partner each sign in to your own budget (your own banks, categories, budgets and labels), and the things you share (shared charges, who owes whom, shared labels) show up for both of you.
 
 ## How it's built
 

@@ -117,6 +117,14 @@ const MIGRATIONS = [
   'ALTER TABLE transactions ADD COLUMN is_split INTEGER DEFAULT 0',
   'CREATE INDEX IF NOT EXISTS tx_split_of ON transactions(split_of) WHERE split_of IS NOT NULL',
   'CREATE INDEX IF NOT EXISTS tx_is_split ON transactions(is_split) WHERE is_split = 1', // the few split charges, without a scan
+  // Shared expenses with your partner (src/shared.js). A "she paid" entry is two rows on the virtual account
+  // 'partner' with the same shared_entry: your share in a spending category (id shared-<uuid>-me, with
+  // shared_paid = what she paid in all and split_pct = your share of it) and minus your share in Shared (-her)
+  'ALTER TABLE transactions ADD COLUMN shared_entry TEXT',
+  'ALTER TABLE transactions ADD COLUMN shared_paid REAL',
+  'CREATE INDEX IF NOT EXISTS tx_shared_entry ON transactions(shared_entry) WHERE shared_entry IS NOT NULL',
+  // The few Shared rows by date: the balance with your partner and its history read only these
+  "CREATE INDEX IF NOT EXISTS tx_shared ON transactions(date) WHERE category = 'Shared'",
 ];
 
 // A color from the browser: '#rrggbb' or nothing
@@ -247,6 +255,10 @@ export const DEFAULT_SETTINGS = {
   weeklySummary: '1',
   dueAlerts: '1', // email 3 days before a card payment is due (needs Plaid Liabilities)
 };
+
+// Your partner for shared expenses (src/shared.js), kept here and never in code: the name the app shows,
+// the name(s) her Zelles carry (comma-separated) and the day the balance starts. No name = not tracking.
+export const PARTNER_KEYS = ['partnerName', 'partnerZelleNames', 'partnerSince'];
 
 export async function getSettings(db) {
   const { results } = await db.prepare('SELECT key, value FROM settings').all();

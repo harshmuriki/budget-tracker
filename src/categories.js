@@ -1,13 +1,19 @@
 export const CATEGORIES = [
   'Dining', 'Groceries', 'Shopping', 'Transport', 'Car', 'Travel', 'Entertainment', 'Subscriptions',
   'Bills & Utilities', 'Housing', 'Health', 'Personal Care', 'Education', 'Services', 'Home',
-  'Gifts & Charity', 'Loans', 'Fees', 'Other', 'Zelle & Venmo', 'Income', 'Transfer',
+  'Gifts & Charity', 'Loans', 'Fees', 'Other', 'Zelle & Venmo', 'Income', 'Transfer', 'Shared',
 ];
 // Money sent to and received from people; counted in Living (see transferCategory)
 export const P2P = 'Zelle & Venmo';
 
+// Money between you and your partner (src/shared.js): her share of a charge you paid, your share of one she
+// paid (as money you owe her) and the Zelles that settle up. Never spending; its rows add up to who owes whom.
+export const SHARED = 'Shared';
+
 // Not counted as spending
-export const NON_SPEND = ['Income', 'Transfer'];
+export const NON_SPEND = ['Income', 'Transfer', SHARED];
+// ...as a SQL list, for queries that leave them out: t.category NOT IN (${NON_SPEND_SQL})
+export const NON_SPEND_SQL = NON_SPEND.map((c) => `'${c}'`).join(', ');
 
 // You set two budgets: Bills and Living. Every group and category inside gets an automatic
 // share of its budget, in proportion to what you usually spend there (3-month average).

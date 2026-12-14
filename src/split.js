@@ -58,7 +58,7 @@ export function enteredFrom(body) {
 export async function splitParent(db, id) {
   const t = await first(db, 'SELECT id, split_of FROM transactions WHERE id = ?', id);
   if (!t) throw Object.assign(new Error('Not found'), { status: 404 });
-  return first(db, `SELECT id, date, amount, category, is_split, payback_of, paid_for, refund_of, funds
+  return first(db, `SELECT id, date, amount, category, is_split, payback_of, paid_for, refund_of, funds, shared_entry
     FROM transactions WHERE id = ?`, t.split_of || t.id);
 }
 
@@ -164,7 +164,10 @@ export async function rescaleSplits(db) {
 
 /** Refuses a parent that can't be split (400) */
 export function checkSplittable(parent) {
-  if (NON_SPEND.includes(parent.category)) throw bad(`A ${parent.category === 'Income' ? 'paycheck or other income' : 'transfer'} can't be split`);
+  if (parent.shared_entry) throw bad('This is what your partner paid: change your share from Shared');
+  if (NON_SPEND.includes(parent.category)) {
+    throw bad(`A ${{ Income: 'paycheck or other income', Shared: 'settle-up with your partner' }[parent.category] || 'transfer'} can't be split`);
+  }
   if (parent.payback_of) throw bad('This payment pays back a charge, so it follows that charge. Unlink it first.');
   if (parent.paid_for || parent.funds) throw bad('A card payment can\'t be split');
   if (parent.refund_of) throw bad('A refund of a whole charge can\'t be split');

@@ -3,6 +3,7 @@
 import { all, first, nowIso, NOT_REFUNDED, NOT_SPLIT } from './db.js';
 import { recurring } from './insights.js';
 import { followSplits } from './split.js';
+import { NON_SPEND_SQL } from './categories.js';
 
 const OPEN_END = '9999-12-31'; // a label with no end date runs on until you give it one
 // a real calendar day (not 2026-02-30)
@@ -28,8 +29,8 @@ async function regulars(env) {
 
 /**
  * Tags each label's untagged spending in its dates (by t.date), optionally only within from..to: charges and
- * partial refunds on visible cards and bank accounts, not Income or Transfers (card payments), not regular
- * merchants, and not anything you took this label off. Labels go oldest first, so when two share days the
+ * partial refunds on visible cards and bank accounts, not Income, Transfers (card payments) or Shared, not regular
+ * merchants, not what your partner paid (src/shared.js; you can add those by hand), and not anything you took this label off. Labels go oldest first, so when two share days the
  * older one keeps them. Reads only the label's dates (tx_date index).
  */
 export async function tagLabels(env, labels, { from, to } = {}) {
@@ -44,7 +45,7 @@ export async function tagLabels(env, labels, { from, to } = {}) {
     const rows = await all(db,
       `SELECT t.id, t.merchant FROM transactions t JOIN accounts a ON a.account_id = t.account_id
        WHERE t.date >= ? AND t.date <= ? AND t.label_id IS NULL AND a.hidden = 0 AND a.type IN ('credit','depository')
-         AND t.category NOT IN ('Income','Transfer') AND t.paid_for IS NULL AND t.funds IS NULL AND t.payback_of IS NULL
+         AND t.category NOT IN (${NON_SPEND_SQL}) AND t.account_id <> 'partner' AND t.paid_for IS NULL AND t.funds IS NULL AND t.payback_of IS NULL
          AND t.split_of IS NULL -- a split charge is tagged as one; its pieces follow it
          AND NOT (t.amount < 0 AND a.type = 'depository') -- money people send you (a roommate's rent) isn't trip spending
          AND NOT EXISTS (SELECT 1 FROM label_removed r WHERE r.label_id = ? AND r.tx_id = t.id)`, lo, hi, l.id);
@@ -69,19 +70,22 @@ export async function tagNewRows(env, dates) {
   if (!ds.length) return;
   const db = env.DB;
   await db.prepare(`UPDATE transactions SET label_id = NULL
-    WHERE label_id IS NOT NULL AND label_manual = 0 AND category IN ('Income','Transfer') AND split_of IS NULL`).run();
+    WHERE label_id IS NOT NULL AND label_manual = 0 AND category IN (${NON_SPEND_SQL}) AND split_of IS NULL`).run();
   const labels = await all(db, 'SELECT id, start_date, end_date FROM labels WHERE start_date <= ? AND COALESCE(end_date, ?) >= ?',
     ds[ds.length - 1], OPEN_END, ds[0]);
   await tagLabels(env, labels, { from: ds[0], to: ds[ds.length - 1] });
 }
 
-/** Every label with how many transactions it has and their net total (refunds netted), newest first */
+/**
+ * Every label with how many transactions it has and their net total (refunds netted), newest first. Shared rows
+ * (your partner's share of a charge) aren't yours, so they're left out: the total is what the trip cost you.
+ */
 export function listLabels(db) {
   return all(db, `SELECT l.id, l.name, l.start_date, l.end_date, l.exclude,
       (SELECT COUNT(*) FROM transactions t JOIN accounts a ON a.account_id = t.account_id
-        WHERE t.label_id = l.id AND a.hidden = 0 AND t.paid_for IS NULL AND t.refund_of IS NULL AND ${NOT_SPLIT}) AS n,
+        WHERE t.label_id = l.id AND a.hidden = 0 AND t.paid_for IS NULL AND t.refund_of IS NULL AND ${NOT_SPLIT} AND t.category <> 'Shared') AS n,
       (SELECT ROUND(COALESCE(SUM(t.amount), 0), 2) FROM transactions t JOIN accounts a ON a.account_id = t.account_id
-        WHERE t.label_id = l.id AND a.hidden = 0 AND t.paid_for IS NULL AND ${NOT_REFUNDED}) AS total
+        WHERE t.label_id = l.id AND a.hidden = 0 AND t.paid_for IS NULL AND ${NOT_REFUNDED} AND t.category <> 'Shared') AS total
     FROM labels l ORDER BY l.start_date DESC, l.id DESC`);
 }
 
