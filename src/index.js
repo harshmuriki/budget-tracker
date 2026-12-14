@@ -238,7 +238,7 @@ route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
   stmts.push(env.DB.prepare('UPDATE transactions SET category=?, user_category=1 WHERE id=?').bind(category, params.id));
   // a piece changes on its own (and never makes a rule); the rest piece's category is its charge's
   if (tx.split_of) {
-    if (isRest(tx)) stmts.push(env.DB.prepare('UPDATE transactions SET category=?, user_category=1 WHERE id=?').bind(category, tx.split_of));
+    if (isRest(tx)) stmts.push(env.DB.prepare('UPDATE transactions SET category=?, user_category=1, split_was=1 WHERE id=?').bind(category, tx.split_of));
   } else if (applyToMerchant && tx.merchant) {
     // one rule per merchant whatever its case, so an older "STARBUCKS" rule can't outrank this one
     stmts.push(env.DB.prepare('DELETE FROM rules WHERE LOWER(pattern)=LOWER(?) AND pattern<>?').bind(tx.merchant, tx.merchant));

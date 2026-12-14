@@ -826,7 +826,7 @@ const paidByLine = (t) => `${nice(t.merchant || t.name)} · ${(t.account || 'Pai
 
 function txRow(t, { showDate = false, withYear } = {}) {
   return `<button class="row" data-id="${esc(t.id)}">${tile(t)}
-    <span class="grow"><span class="title ellipsis" style="display:block">${esc(t.shared_entry ? paidByLine(t) : t.payback_of ? `Paid back ${nice(t.payback_merchant || 'a charge')}` : p2pOf(t) ? `Zelle ${p2pOf(t).dir} ${nice(p2pOf(t).who)}` : nice(t.merchant || t.name))}${t.pending ? '<span class="tag">pending</span>' : ''}${t.split_of ? '<span class="tag">Split</span>' : ''}${t.refunded_on ? '<span class="tag">refunded</span>' : ''}</span>
+    <span class="grow"><span class="title tx-title"><span class="ellipsis">${esc(t.shared_entry ? paidByLine(t) : t.payback_of ? `Paid back ${nice(t.payback_merchant || 'a charge')}` : p2pOf(t) ? `Zelle ${p2pOf(t).dir} ${nice(p2pOf(t).who)}` : nice(t.merchant || t.name))}</span>${t.pending ? '<span class="tag">pending</span>' : ''}${t.split_of ? '<span class="tag">Split</span>' : ''}${t.refunded_on ? '<span class="tag">refunded</span>' : ''}</span>
       ${txMeta(t, showDate, withYear)}</span>
     <span class="amount ${t.amount < 0 ? 'in' : ''}${t.refunded_on ? ' refunded' : ''}">${txAmt(t.amount)}</span></button>`;
 }
@@ -2166,9 +2166,11 @@ function splitEditor(p, existing, cats, done, { addShared = false } = {}) {
   const total = Math.round(Math.abs(p.amount) * 100);
   const restCat = p.category;
   const name = nice(p.merchant || p.name);
-  let rows = existing.filter((x) => !x.rest).map((x) => ({
-    category: x.category, mode: x.pct != null ? '%' : '$', value: x.pct != null ? String(x.pct) : Math.abs(x.amount).toFixed(2),
-  }));
+  // exact: { value, n } when the value shown is rounded and stands for n (a percent from $100.00 is 16.2167…%)
+  const pctText = (n) => String(Math.round(n * 100) / 100);
+  let rows = existing.filter((x) => !x.rest).map((x) => (x.pct != null
+    ? { category: x.category, mode: '%', value: pctText(x.pct), exact: { value: pctText(x.pct), n: x.pct } }
+    : { category: x.category, mode: '$', value: Math.abs(x.amount).toFixed(2) }));
   const fresh = () => ({ category: cats.find((c) => c !== restCat && !['Income', 'Transfer', SHARED].includes(c) && !rows.some((r) => r.category === c)) || restCat, mode: '$', value: '' });
   // "Shared with Jane" on a split charge: her piece is half, or what the other pieces leave when that's less
   if (addShared) {
@@ -2188,15 +2190,31 @@ function splitEditor(p, existing, cats, done, { addShared = false } = {}) {
     <div style="display:flex;gap:8px;margin-top:16px"><button class="btn secondary" id="sp-cancel" style="flex:1">Cancel</button><button class="btn" id="sp-save" style="flex:2">Save</button></div>`);
   const list = s.querySelector('#sp-list');
   const save = s.querySelector('#sp-save');
-  const num = (r) => (r.value.trim() === '' ? NaN : Number(r.value.replace(/[$,%\s]/g, '')));
+  // a plain number: an optional leading $, thousands commas only where they belong, an optional trailing %
+  const parse = (v) => {
+    const m = /^\$?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)%?$/.exec(v.trim());
+    return m ? Number(m[1].replace(/,/g, '')) : NaN;
+  };
+  const num = (r) => (r.exact && r.exact.value === r.value ? r.exact.n : parse(r.value));
   const centsOf = (r) => (r.mode === '%' ? Math.round(total * num(r) / 100) : Math.round(num(r) * 100));
+  // each piece's cents as planSplit (src/split.js) works them out: up to a cent per percent piece over or under
+  // the total is rounding (50% + 50% of $58.57), and the last percent piece takes it
+  const plan = () => {
+    const cents = rows.map(centsOf);
+    let rest = total - cents.reduce((t, c) => t + c, 0);
+    const pcts = rows.map((r, i) => (r.mode === '%' ? i : -1)).filter((i) => i >= 0);
+    const last = pcts[pcts.length - 1];
+    if (rest && Math.abs(rest) <= pcts.length && cents[last] + rest > 0 && (rest < 0 || rows.length > 1)) { cents[last] += rest; rest = 0; }
+    return { cents, rest };
+  };
   // what's left for the charge's own category, and why Save is off (null when it's on)
   const check = () => {
     if (!rows.length) return { rest: total, why: 'Add a piece' };
-    if (rows.some((r) => !Number.isFinite(num(r)))) return { rest: null, why: 'Enter an amount for each piece' };
+    if (rows.some((r) => r.value.trim() === '')) return { rest: null, why: 'Enter an amount for each piece' };
+    if (rows.some((r) => !Number.isFinite(num(r)))) return { rest: null, why: 'Enter a plain amount, like 25.50 or 25%' };
     if (rows.some((r) => r.mode === '%' && num(r) >= 100)) return { rest: null, why: 'A piece must be less than 100%' };
     if (rows.some((r) => !(centsOf(r) > 0))) return { rest: null, why: 'Each piece must be more than $0' };
-    const rest = total - rows.reduce((t, r) => t + centsOf(r), 0);
+    const { rest } = plan();
     if (rest < 0) return { rest, why: `The pieces add up to ${fmt(-rest / 100)} more than the total` };
     if (rows.length + (rest > 0 ? 1 : 0) < 2) return { rest, why: 'Split it into at least 2 pieces' };
     return { rest, why: null };
@@ -2208,9 +2226,11 @@ function splitEditor(p, existing, cats, done, { addShared = false } = {}) {
       : `<span class="grow meta">${rest === 0 ? 'Nothing left over' : 'Over the total'}</span>`;
     s.querySelector('#sp-why').textContent = why || '';
     save.disabled = Boolean(why);
+    const { cents } = plan();
     rows.forEach((r, i) => {
       const hint = list.querySelector(`[data-hint="${i}"]`);
-      if (hint) hint.textContent = r.mode === '%' && Number.isFinite(num(r)) && centsOf(r) > 0 ? `= ${fmt(centsOf(r) / 100)}` : '';
+      if (hint) hint.textContent = r.mode === '%' && Number.isFinite(num(r)) && cents[i] > 0 ? `= ${fmt(cents[i] / 100)}` : '';
+      list.querySelector(`[data-val="${i}"]`)?.setAttribute('aria-invalid', String(r.value.trim() !== '' && !Number.isFinite(num(r))));
     });
   };
   const paint = () => {
@@ -2235,10 +2255,15 @@ function splitEditor(p, existing, cats, done, { addShared = false } = {}) {
     else if (b.dataset.mode != null) {
       const r = rows[Number(b.dataset.mode)];
       if (r.mode === b.dataset.to) return;
-      // keep the same money: $25 of $100 becomes 25%, and back
-      const c = Number.isFinite(num(r)) ? centsOf(r) : NaN;
+      // keep the same money: $25 of $100 becomes 25%, and back. The value shown is rounded, the exact one is kept
+      // until it's edited, so $100.00 -> 16.22% -> $100.00
+      const n = num(r);
       r.mode = b.dataset.to;
-      if (Number.isFinite(c) && c > 0) r.value = r.mode === '%' ? String(Math.round(c / total * 10000) / 100) : (c / 100).toFixed(2);
+      if (Number.isFinite(n) && n > 0) {
+        const to = r.mode === '%' ? n * 10000 / total : total * n / 10000;
+        r.value = r.mode === '%' ? pctText(to) : to.toFixed(2);
+        r.exact = { value: r.value, n: to };
+      }
       paint();
     }
   };

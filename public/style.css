@@ -330,6 +330,10 @@ aside#side { display: none; }
 .custom-color { position: relative; cursor: pointer; display: inline-grid; place-items: center; }
 .custom-color input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
 .tag { font-size: 12px; line-height: 16px; color: var(--ink-3); border: 1px solid var(--line-2); border-radius: 6px; padding: 0 6px; margin-left: 8px; font-weight: 400; }
+/* an Activity row's title: the name ellipsizes, its tags (pending, Split, refunded) stay whole */
+.tx-title { display: flex; align-items: center; min-width: 0; }
+.tx-title > .ellipsis { min-width: 0; }
+.tx-title .tag { flex-shrink: 0; }
 .tag.neg { color: var(--neg); border-color: color-mix(in srgb, var(--neg) 35%, transparent); }
 /* "Link to <merchant>?" on a Zelle from someone whose Zelle you linked before */
 .tx-meta .tag.link { flex: none; margin-left: 0; color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
@@ -346,6 +350,7 @@ aside#side { display: none; }
 .split-cat .i { width: 16px; height: 16px; flex: none; color: var(--ink-3); transition: transform 150ms var(--ease); }
 .split-cat[aria-expanded="true"] .i { transform: rotate(180deg); }
 .split-line input { flex: none; width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
+.split-line input[aria-invalid="true"] { border-color: var(--neg); }
 .split-line .seg-mini button { min-width: 28px; padding: 0 8px; }
 .split-line .icon-btn { flex: none; width: 36px; }
 .split-hint { text-align: right; margin: 2px 82px 0 0; font-size: 12px; }
