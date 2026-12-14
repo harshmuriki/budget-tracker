@@ -806,7 +806,7 @@ const acctChip = (t) => (t.account ? `<span class="chip-acct"><span class="mini-
 
 function txRow(t, { showDate = false, withYear } = {}) {
   return `<button class="row" data-id="${esc(t.id)}">${tile(t)}
-    <span class="grow"><span class="title ellipsis" style="display:block">${esc(t.payback_of ? `Paid back ${nice(t.payback_merchant || 'a charge')}` : p2pOf(t) ? `Zelle ${p2pOf(t).dir} ${nice(p2pOf(t).who)}` : nice(t.merchant || t.name))}${t.pending ? '<span class="tag">pending</span>' : ''}${t.refunded_on ? '<span class="tag">refunded</span>' : ''}</span>
+    <span class="grow"><span class="title ellipsis" style="display:block">${esc(t.payback_of ? `Paid back ${nice(t.payback_merchant || 'a charge')}` : p2pOf(t) ? `Zelle ${p2pOf(t).dir} ${nice(p2pOf(t).who)}` : nice(t.merchant || t.name))}${t.pending ? '<span class="tag">pending</span>' : ''}${t.split_of ? '<span class="tag">Split</span>' : ''}${t.refunded_on ? '<span class="tag">refunded</span>' : ''}</span>
       ${txMeta(t, showDate, withYear)}</span>
     <span class="amount ${t.amount < 0 ? 'in' : ''}${t.refunded_on ? ' refunded' : ''}">${txAmt(t.amount)}</span></button>`;
 }
@@ -1821,6 +1821,8 @@ function bindTxRows(container, rows, done) {
 }
 
 function editTx(t, cats, done) {
+  // a piece of a split charge opens the whole split
+  if (t.split_of) return editSplit(t.split_of, cats, done, t.id);
   let chosen = t.category;
   const name = nice(t.merchant || t.name);
   // Zelle and Venmo are many people, so one payment's category shouldn't become all of theirs
@@ -1848,7 +1850,8 @@ function editTx(t, cats, done) {
       <span class="switch"><input type="checkbox" id="always" ${t.merchant && !p2p ? 'checked' : ''}><span></span></span></label>
     <div class="sheet-label">Counts in</div>
     <div class="seg-mini count-in" role="group" aria-label="Month it counts in">${countMonths.map((m) => `<button type="button" data-m="${m}" aria-pressed="${m === countIn}">${esc(monthName(m, { month: 'short' }))}</button>`).join('')}</div>
-    <div class="meta" style="margin:8px 0 16px">For a payment that belongs to another month, like a roommate's share of next month's rent</div>`}
+    <div class="meta" style="margin:8px 0 16px">For a payment that belongs to another month, like a roommate's share of next month's rent</div>
+    ${canSplit(t) ? '<button type="button" class="btn secondary full" id="split-btn" style="margin-bottom:20px">Split…</button>' : ''}`}
     ${'label_id' in t && !t.payback_of ? '<div id="tx-labels"></div>' : ''}
     ${t.merchant ? `<div class="sheet-label" style="margin-top:0">Icon for ${esc(name)}</div>
       <div class="swatches" role="group" aria-label="Icon">
@@ -1887,25 +1890,12 @@ function editTx(t, cats, done) {
   }));
   if (urlInput) urlInput.oninput = preview;
   if (t.merchant) preview();
-  // Label: one at most. Labels whose dates include this transaction come first
+  // Label: one at most
   const startLabel = t.label_id ?? null;
   let labelChoice = startLabel;
-  if ('label_id' in t) api('/api/labels').then((labels) => {
-    const box = s.querySelector('#tx-labels');
-    if (!box?.isConnected || (!labels.length && startLabel == null)) return;
-    const inRange = (l) => l.start_date <= t.date && (!l.end_date || t.date <= l.end_date);
-    const sorted = [...labels].sort((a, b) => inRange(b) - inRange(a));
-    box.innerHTML = `<div class="sheet-label" style="margin-top:0">Label</div>
-      <div class="label-picks" role="group" aria-label="Label">
-        <button type="button" data-l="" aria-pressed="${startLabel == null}">None</button>
-        ${sorted.map((l) => `<button type="button" data-l="${l.id}" aria-pressed="${l.id === startLabel}">${icon('tag')}${esc(l.name)}</button>`).join('')}</div>
-      <div style="height:16px"></div>`;
-    box.querySelectorAll('[data-l]').forEach((b) => (b.onclick = () => {
-      labelChoice = b.dataset.l ? Number(b.dataset.l) : null;
-      box.querySelectorAll('[data-l]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-    }));
-  }).catch(() => {});
+  if ('label_id' in t) labelPicks(s.querySelector('#tx-labels'), t.date, startLabel, (l) => (labelChoice = l));
   s.querySelector('#cancel').onclick = closeSheet;
+  s.querySelector('#split-btn')?.addEventListener('click', () => splitEditor(t, [], cats, done));
   // Paid back: a Zelle picks the charge it pays back; a charge lists the Zelles paying it back
   const unlink = async (id) => {
     try { await api(`/api/transactions/${encodeURIComponent(id)}/payback`, { method: 'DELETE' }); closeSheet(); toast('Unlinked'); done(); }
@@ -1965,7 +1955,7 @@ function pickPayback(t, done) {
     <div style="display:flex;gap:8px;margin-top:16px"><button class="btn secondary" id="pb-cancel" style="flex:1">Cancel</button></div>`);
   const list = s.querySelector('#pb-list');
   const row = (c) => `<button type="button" class="row" data-pick="${esc(c.id)}">${tile(c)}
-    <span class="grow"><span class="title ellipsis" style="display:block">${esc(nice(c.merchant || c.name))}${c.like_last_time ? '<span class="tag">Like last time</span>' : ''}${c.pending ? '<span class="tag">pending</span>' : ''}</span>
+    <span class="grow"><span class="title ellipsis" style="display:block">${esc(nice(c.merchant || c.name))}${c.split_of ? ` · ${esc(c.category)}` : ''}${c.like_last_time ? '<span class="tag">Like last time</span>' : ''}${c.pending ? '<span class="tag">pending</span>' : ''}</span>
       <span class="tx-meta"><span class="tx-date">${esc(shortDay(c.date))}</span><span class="chip-cat" style="--c:${catColor(c.category)}">${esc(c.category)}</span>${c.share && c.share !== 'all' ? `<span class="tx-date">${esc(c.share)} of it</span>` : ''}${acctChip(c)}</span></span>
     <span class="amount">${txAmt(c.amount)}</span></button>`;
   let seq = 0;
@@ -1990,6 +1980,212 @@ function pickPayback(t, done) {
   s.querySelector('#pb-q').oninput = (e) => { clearTimeout(timer); timer = setTimeout(() => load(e.target.value.trim()), 300); };
   s.querySelector('#pb-cancel').onclick = closeSheet;
   load('');
+}
+
+/** The label buttons in a transaction's sheet (one label at most); labels whose dates include `date` come first */
+function labelPicks(box, date, startLabel, onPick) {
+  api('/api/labels').then((labels) => {
+    if (!box?.isConnected || (!labels.length && startLabel == null)) return;
+    const inRange = (l) => l.start_date <= date && (!l.end_date || date <= l.end_date);
+    const sorted = [...labels].sort((a, b) => inRange(b) - inRange(a));
+    box.innerHTML = `<div class="sheet-label" style="margin-top:0">Label</div>
+      <div class="label-picks" role="group" aria-label="Label">
+        <button type="button" data-l="" aria-pressed="${startLabel == null}">None</button>
+        ${sorted.map((l) => `<button type="button" data-l="${l.id}" aria-pressed="${l.id === startLabel}">${icon('tag')}${esc(l.name)}</button>`).join('')}</div>
+      <div style="height:16px"></div>`;
+    box.querySelectorAll('[data-l]').forEach((b) => (b.onclick = () => {
+      onPick(b.dataset.l ? Number(b.dataset.l) : null);
+      box.querySelectorAll('[data-l]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    }));
+  }).catch(() => {});
+}
+
+// ================= split: one charge across categories =================
+// Spending can be split; income, transfers, a Zelle that pays back a charge and a refunded charge can't (src/split.js)
+const canSplit = (t) => Boolean(t.amount) && !t.payback_of && !t.refunded_on && !isZelleIn(t) && !['Income', 'Transfer'].includes(t.category);
+
+/**
+ * The sheet of a split charge (opened from any of its pieces, focusId): the pieces with their categories and
+ * amounts, Edit split… and Unsplit, and the month it counts in and its label, which are the whole charge's.
+ */
+async function editSplit(id, cats, done, focusId) {
+  let v;
+  try { v = await api(`/api/transactions/${encodeURIComponent(id)}/split`); } catch (e) { toast(e.message); return; }
+  const { parent: p, pieces } = v;
+  if (!pieces.length) { closeSheet(); done(); return; } // unsplit in the meantime
+  const name = nice(p.merchant || p.name);
+  const ownMonth = p.date.slice(0, 7);
+  const startCountIn = (p.budget_date || p.date).slice(0, 7);
+  let countIn = startCountIn;
+  const countMonths = [shiftMonth(ownMonth, -1), ownMonth, shiftMonth(ownMonth, 1)];
+  if (!countMonths.includes(countIn)) countMonths.push(countIn);
+  const pieceRow = (x) => `<button type="button" class="row${x.id === focusId ? ' on' : ''}" data-piece="${esc(x.id)}">${dot(x.category)}
+    <span class="grow"><span class="title ellipsis" style="display:block">${esc(x.category)}${x.rest ? '<span class="tag">rest</span>' : ''}</span>
+      <span class="tx-meta">${x.pct != null ? `<span class="tx-date">${esc(String(x.pct))}% of it</span>` : ''}${x.paid_back > 0 ? `<span class="tx-date">${esc(fmt(x.paid_back))} paid back</span>` : ''}</span></span>
+    <span class="amount ${x.amount < 0 ? 'in' : ''}">${txAmt(x.amount)}</span></button>`;
+  const s = openSheet(`
+    <div class="sheet-head">${tile(p)}<div class="grow"><div class="title ellipsis">${esc(name)}</div>
+      <div class="meta">${esc(dayLabel(p.date, true))} · ${esc(p.account)} ····${esc(p.mask)}${p.pending ? ' · pending' : ''}${p.refunded_on ? ` · refunded ${esc(dayLabel(p.refunded_on, true))}` : ''}</div></div>
+      <div class="amount ${p.amount < 0 ? 'in' : ''}" style="font-size:17px">${txAmt(p.amount)}</div></div>
+    ${p.name && p.name !== p.merchant ? `<div class="meta" style="margin-top:8px">${esc(p.name)}</div>` : ''}
+    <div class="sheet-label">Split into ${pieces.length} pieces</div>
+    <div class="rows sheet-rows split-pieces">${pieces.map(pieceRow).join('')}</div>
+    <div class="meta" style="margin-top:4px">Tap a piece to change its category</div>
+    <div style="display:flex;gap:8px;margin-top:12px"><button type="button" class="btn secondary" id="split-edit" style="flex:1">Edit split…</button><button type="button" class="btn danger" id="unsplit">Unsplit</button></div>
+    <div class="sheet-label">Counts in</div>
+    <div class="seg-mini count-in" role="group" aria-label="Month it counts in">${countMonths.map((m) => `<button type="button" data-m="${m}" aria-pressed="${m === countIn}">${esc(monthName(m, { month: 'short' }))}</button>`).join('')}</div>
+    <div class="meta" style="margin:8px 0 16px">Every piece counts in the same month</div>
+    <div id="tx-labels"></div>
+    <div style="display:flex;gap:8px"><button class="btn secondary" id="cancel" style="flex:1">Cancel</button><button class="btn" id="save" style="flex:2">Save</button></div>`);
+  s.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => {
+    countIn = b.dataset.m; s.querySelectorAll('[data-m]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  }));
+  const startLabel = p.label_id ?? null;
+  let labelChoice = startLabel;
+  labelPicks(s.querySelector('#tx-labels'), p.date, startLabel, (l) => (labelChoice = l));
+  s.querySelectorAll('[data-piece]').forEach((b) => (b.onclick = () => {
+    pieceCategory(pieces.find((x) => x.id === b.dataset.piece), p, cats, () => editSplit(id, cats, done, b.dataset.piece));
+  }));
+  s.querySelector('#split-edit').onclick = () => splitEditor(p, pieces, cats, done);
+  s.querySelector('#unsplit').onclick = async () => {
+    try { await api(`/api/transactions/${encodeURIComponent(p.id)}/split`, { method: 'DELETE' }); closeSheet(); toast(`Back to one ${p.category} transaction`); done(); }
+    catch (e) { toast(e.message); }
+  };
+  s.querySelector('#cancel').onclick = closeSheet;
+  s.querySelector('#save').onclick = async () => {
+    try {
+      // the label and month are the whole charge's: set on it, its pieces follow
+      if (labelChoice !== startLabel) {
+        await api(`/api/transactions/${encodeURIComponent(p.id)}/label`, labelChoice == null ? { method: 'DELETE' } : { method: 'PUT', body: { label_id: labelChoice } });
+      }
+      if (countIn !== startCountIn) await api(`/api/transactions/${encodeURIComponent(p.id)}`, { method: 'PATCH', body: { countIn } });
+      closeSheet(); toast('Saved'); done();
+    } catch (e) { toast(e.message); }
+  };
+}
+
+// One piece's category (only that piece changes; no rule for the merchant)
+function pieceCategory(piece, p, cats, back) {
+  let chosen = piece.category;
+  const s = openSheet(`
+    <div class="sheet-head"><div class="grow"><div class="title ellipsis">${esc(nice(p.merchant || p.name))} · ${esc(fmt(Math.abs(piece.amount)))}</div>
+      <div class="meta">A piece of ${esc(txAmt(p.amount))}${piece.rest ? ': what the other pieces leave' : ''}</div></div></div>
+    <div class="sheet-label">Category</div>
+    <div class="cat-grid">${cats.map((c) => `<button type="button" data-c="${esc(c)}" class="${c === chosen ? 'on' : ''}">${dot(c)}<span class="ellipsis">${esc(c)}</span></button>`).join('')}</div>
+    <div style="display:flex;gap:8px;margin-top:20px"><button class="btn secondary" id="back" style="flex:1">Back</button><button class="btn" id="save" style="flex:2">Save</button></div>`);
+  s.querySelectorAll('[data-c]').forEach((b) => (b.onclick = () => {
+    chosen = b.dataset.c; s.querySelectorAll('[data-c]').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  s.querySelector('#back').onclick = back;
+  s.querySelector('#save').onclick = async () => {
+    try {
+      if (chosen !== piece.category) await api(`/api/transactions/${encodeURIComponent(piece.id)}`, { method: 'PATCH', body: { category: chosen } });
+      back();
+    } catch (e) { toast(e.message); }
+  };
+}
+
+/**
+ * "Split…": pieces of a charge, each a category and a dollar amount or a percent of the total. What they leave
+ * stays in the charge's own category as the last piece, so the pieces always add up to the total.
+ * existing: the pieces it has now (from /split), empty for a new split.
+ */
+function splitEditor(p, existing, cats, done) {
+  const total = Math.round(Math.abs(p.amount) * 100);
+  const restCat = p.category;
+  const name = nice(p.merchant || p.name);
+  let rows = existing.filter((x) => !x.rest).map((x) => ({
+    category: x.category, mode: x.pct != null ? '%' : '$', value: x.pct != null ? String(x.pct) : Math.abs(x.amount).toFixed(2),
+  }));
+  const fresh = () => ({ category: cats.find((c) => c !== restCat && !['Income', 'Transfer'].includes(c) && !rows.some((r) => r.category === c)) || restCat, mode: '$', value: '' });
+  if (!rows.length) rows = [fresh()];
+  let open = -1; // the piece whose category grid is showing
+  const s = openSheet(`
+    <div class="sheet-head"><div class="grow"><div class="title ellipsis">Split ${esc(name)}</div>
+      <div class="meta">${esc(dayLabel(p.date, true))} · ${esc(txAmt(p.amount))} in all</div></div></div>
+    <div class="sheet-label">Pieces</div>
+    <div id="sp-list"></div>
+    <button type="button" class="btn quiet" id="sp-add" style="margin-top:8px">${icon('plus')}Add piece</button>
+    <div class="split-rest" id="sp-rest"></div>
+    <div class="meta split-why" id="sp-why" role="status"></div>
+    <div style="display:flex;gap:8px;margin-top:16px"><button class="btn secondary" id="sp-cancel" style="flex:1">Cancel</button><button class="btn" id="sp-save" style="flex:2">Save</button></div>`);
+  const list = s.querySelector('#sp-list');
+  const save = s.querySelector('#sp-save');
+  const num = (r) => (r.value.trim() === '' ? NaN : Number(r.value.replace(/[$,%\s]/g, '')));
+  const centsOf = (r) => (r.mode === '%' ? Math.round(total * num(r) / 100) : Math.round(num(r) * 100));
+  // what's left for the charge's own category, and why Save is off (null when it's on)
+  const check = () => {
+    if (!rows.length) return { rest: total, why: 'Add a piece' };
+    if (rows.some((r) => !Number.isFinite(num(r)))) return { rest: null, why: 'Enter an amount for each piece' };
+    if (rows.some((r) => r.mode === '%' && num(r) >= 100)) return { rest: null, why: 'A piece must be less than 100%' };
+    if (rows.some((r) => !(centsOf(r) > 0))) return { rest: null, why: 'Each piece must be more than $0' };
+    const rest = total - rows.reduce((t, r) => t + centsOf(r), 0);
+    if (rest < 0) return { rest, why: `The pieces add up to ${fmt(-rest / 100)} more than the total` };
+    if (rows.length + (rest > 0 ? 1 : 0) < 2) return { rest, why: 'Split it into at least 2 pieces' };
+    return { rest, why: null };
+  };
+  const paintRest = () => {
+    const { rest, why } = check();
+    s.querySelector('#sp-rest').innerHTML = rest > 0 || rest == null
+      ? `${dot(restCat)}<span class="grow ellipsis">${esc(restCat)} (rest)</span><span class="amount">${rest == null ? '…' : esc(fmt(rest / 100))}</span>`
+      : `<span class="grow meta">${rest === 0 ? 'Nothing left over' : 'Over the total'}</span>`;
+    s.querySelector('#sp-why').textContent = why || '';
+    save.disabled = Boolean(why);
+    rows.forEach((r, i) => {
+      const hint = list.querySelector(`[data-hint="${i}"]`);
+      if (hint) hint.textContent = r.mode === '%' && Number.isFinite(num(r)) && centsOf(r) > 0 ? `= ${fmt(centsOf(r) / 100)}` : '';
+    });
+  };
+  const paint = () => {
+    list.innerHTML = rows.map((r, i) => `<div class="split-piece">
+      <div class="split-line">
+        <button type="button" class="split-cat" data-cat="${i}" aria-expanded="${open === i}">${dot(r.category)}<span class="ellipsis">${esc(r.category)}</span>${icon('chevron')}</button>
+        <input type="text" inputmode="decimal" autocomplete="off" data-val="${i}" value="${esc(r.value)}" placeholder="${r.mode === '%' ? '0' : '0.00'}" aria-label="${r.mode === '%' ? 'Percent of the total' : 'Amount'}">
+        <div class="seg-mini" role="group" aria-label="Dollars or percent"><button type="button" data-mode="${i}" data-to="$" aria-pressed="${r.mode === '$'}">$</button><button type="button" data-mode="${i}" data-to="%" aria-pressed="${r.mode === '%'}">%</button></div>
+        <button type="button" class="icon-btn" data-del="${i}" aria-label="Remove piece">${icon('x')}</button>
+      </div>
+      <div class="meta split-hint" data-hint="${i}"></div>
+      ${open === i ? `<div class="cat-grid split-grid">${cats.map((c) => `<button type="button" data-pick="${i}" data-c="${esc(c)}" class="${c === r.category ? 'on' : ''}">${dot(c)}<span class="ellipsis">${esc(c)}</span></button>`).join('')}</div>` : ''}
+    </div>`).join('');
+    paintRest();
+  };
+  list.onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.cat != null) { const i = Number(b.dataset.cat); open = open === i ? -1 : i; paint(); }
+    else if (b.dataset.pick != null) { rows[Number(b.dataset.pick)].category = b.dataset.c; open = -1; paint(); }
+    else if (b.dataset.del != null) { rows.splice(Number(b.dataset.del), 1); open = -1; paint(); }
+    else if (b.dataset.mode != null) {
+      const r = rows[Number(b.dataset.mode)];
+      if (r.mode === b.dataset.to) return;
+      // keep the same money: $25 of $100 becomes 25%, and back
+      const c = Number.isFinite(num(r)) ? centsOf(r) : NaN;
+      r.mode = b.dataset.to;
+      if (Number.isFinite(c) && c > 0) r.value = r.mode === '%' ? String(Math.round(c / total * 10000) / 100) : (c / 100).toFixed(2);
+      paint();
+    }
+  };
+  list.oninput = (e) => {
+    const i = e.target.dataset.val;
+    if (i == null) return;
+    rows[Number(i)].value = e.target.value;
+    paintRest();
+  };
+  s.querySelector('#sp-add').onclick = () => {
+    rows.push(fresh()); open = -1; paint();
+    list.querySelector(`[data-val="${rows.length - 1}"]`)?.focus();
+  };
+  s.querySelector('#sp-cancel').onclick = () => (existing.length ? editSplit(p.id, cats, done) : closeSheet());
+  save.onclick = async () => {
+    if (check().why) return;
+    try {
+      const pieces = rows.map((r) => (r.mode === '%' ? { category: r.category, pct: num(r) } : { category: r.category, amount: num(r) }));
+      const r = await api(`/api/transactions/${encodeURIComponent(p.id)}/split`, { method: 'PUT', body: { pieces } });
+      closeSheet(); toast(`Split into ${r.pieces.length} pieces`); done();
+    } catch (e) { toast(e.message); }
+  };
+  paint();
+  if (!existing.length) list.querySelector('[data-val="0"]')?.focus();
 }
 
 // ================= budgets =================

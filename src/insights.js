@@ -1,9 +1,10 @@
-import { all, first, localDate, monthOf, addMonths, daysInMonth, budgetsFor, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED, NOT_EXCLUDED } from './db.js';
+import { all, first, localDate, monthOf, addMonths, daysInMonth, budgetsFor, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED, NOT_EXCLUDED, NOT_SPLIT } from './db.js';
 import { NON_SPEND, GROUPS, BUCKETS, allocate } from './categories.js';
 
 // Spending = card/bank transactions on visible accounts, excluding income and transfers.
 // Spending is dated by COUNT_DATE, so a payment you moved to another month counts there.
 // A fully refunded charge and its refund count nowhere, as on Activity, nor does a label kept out of budgets.
+// A split charge counts through its pieces, each in its own category (NOT_REFUNDED leaves the charge out).
 const SPEND_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN (${NON_SPEND.map(() => '?').join(',')}) AND ${NOT_REFUNDED} AND ${NOT_EXCLUDED}`;
 
 export async function spendByCategory(db, fromDate, toDate) {
@@ -70,7 +71,7 @@ export async function overview(env, month) {
   ]);
 
   // Money in: this month's deposits by source, last month's total, and the 3-month average
-  const INCOME_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category='Income' AND ${NOT_EXCLUDED}`;
+  const INCOME_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category='Income' AND ${NOT_SPLIT} AND ${NOT_EXCLUDED}`;
   // dated by COUNT_DATE like spending, so a paycheck moved to another month counts there; the t.date
   // window (a payment is never moved more than 2 months) keeps the date index in use
   const IN_DATES = `${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ? AND t.date >= ? AND t.date <= ?`;
@@ -188,7 +189,7 @@ export async function recurring(env) {
   const rows = await all(db,
     `SELECT t.merchant, t.date, t.amount, t.category, ${LOGO_SQL} AS logo, p.tile_color AS tile_color, p.icon_url AS icon,
             a.name AS account, a.mask, a.type AS account_type, a.color AS account_color FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
-     WHERE a.type IN ('credit','depository') AND a.hidden=0 AND t.amount > 0 AND t.pending=0
+     WHERE a.type IN ('credit','depository') AND a.hidden=0 AND t.amount > 0 AND t.pending=0 AND ${NOT_SPLIT}
        AND t.category NOT IN ('Transfer','Income') AND t.date >= ? ORDER BY t.date`, since);
 
   // merchants you marked "Not recurring"

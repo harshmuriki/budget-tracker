@@ -109,6 +109,14 @@ const MIGRATIONS = [
   'ALTER TABLE transactions ADD COLUMN label_id INTEGER',
   'ALTER TABLE transactions ADD COLUMN label_manual INTEGER DEFAULT 0',
   'CREATE INDEX IF NOT EXISTS tx_label ON transactions(label_id) WHERE label_id IS NOT NULL',
+  // A charge split across categories (src/split.js): each piece is a row with split_of = the charge's id and its
+  // own category and amount (split_pct when entered as a percent of the total); the charge itself gets
+  // is_split=1 and counts nowhere, the pieces count instead (NOT_REFUNDED)
+  'ALTER TABLE transactions ADD COLUMN split_of TEXT',
+  'ALTER TABLE transactions ADD COLUMN split_pct REAL',
+  'ALTER TABLE transactions ADD COLUMN is_split INTEGER DEFAULT 0',
+  'CREATE INDEX IF NOT EXISTS tx_split_of ON transactions(split_of) WHERE split_of IS NOT NULL',
+  'CREATE INDEX IF NOT EXISTS tx_is_split ON transactions(is_split) WHERE is_split = 1', // the few split charges, without a scan
 ];
 
 // A color from the browser: '#rrggbb' or nothing
@@ -117,9 +125,14 @@ export const hexColor = (v) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(
 // The date a transaction counts on for budgets and spending totals (table aliased t)
 export const COUNT_DATE = 'COALESCE(t.budget_date, t.date)';
 
+// A charge split across categories (src/split.js) counts through its pieces, never itself (table aliased t)
+export const NOT_SPLIT = 't.is_split IS NOT 1';
+
 // Leaves out a refund of a whole charge and the charge it refunds (table aliased t): the pair cancels
-// out, so neither counts in any spending total, whichever months they fall in. Both halves use tx_refund_of.
-export const NOT_REFUNDED = 't.refund_of IS NULL AND NOT EXISTS (SELECT 1 FROM transactions x WHERE x.refund_of = t.id)';
+// out, so neither counts in any spending total, whichever months they fall in. Both halves use tx_refund_of;
+// the pieces of a split charge drop out with it (COALESCE: a piece checks its parent). Also leaves out a
+// split charge itself (NOT_SPLIT), so every spending total counts its pieces instead.
+export const NOT_REFUNDED = `t.refund_of IS NULL AND ${NOT_SPLIT} AND NOT EXISTS (SELECT 1 FROM transactions x WHERE x.refund_of = COALESCE(t.split_of, t.id))`;
 
 // Leaves out transactions whose label is set to "Keep out of budgets" (table aliased t), like a hidden
 // transaction. The subquery doesn't depend on t, so SQLite reads the small labels table once per query.
