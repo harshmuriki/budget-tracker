@@ -292,7 +292,6 @@ const NAV = [
   ['activity', 'Activity', '/activity'],
   ['budgets', 'Budgets', '/budgets'],
   ['recurring', 'Recurring', '/recurring'],
-  ['accounts', 'Accounts', '/accounts'],
   ['cards', 'Which card?', '/cards'],
   ['investments', 'Investments', '/investments'],
 ];
@@ -302,11 +301,11 @@ function renderNav(active) {
   side.hidden = false; tabs.hidden = false;
   side.querySelector('.side-nav').innerHTML = [...NAV, ['settings', 'Settings', '/settings']]
     .map(([k, label, href]) => `<a href="${href}" class="${k === active ? 'on' : ''}" ${k === active ? 'aria-current="page"' : ''}>${icon(k)}${label}</a>`).join('');
-  // iPhone: Overview, Budgets, the center chooser (Activity, Recurring, Accounts), Investments, Settings
+  // iPhone: Overview, Budgets, the center chooser (Activity, Recurring, Which card?), Investments, Settings; Accounts opens from Settings
   const tab = ([k, label, href]) => `<a href="${href}" class="${k === active ? 'on' : ''}" ${k === active ? 'aria-current="page"' : ''}>${icon(k)}<span>${label}</span></a>`;
   const hubOn = HUB.find(([k]) => k === active);
   tabs.innerHTML = [TABS[0], TABS[1]].map(tab).join('')
-    + `<button type="button" id="hub-tab" class="hub ${hubOn ? 'on' : ''}" aria-haspopup="menu" aria-expanded="false" aria-label="${hubOn ? `${hubOn[1]}, choose a page` : 'Activity, Recurring, Accounts, Which card?'}">
+    + `<button type="button" id="hub-tab" class="hub ${hubOn ? 'on' : ''}" aria-haspopup="menu" aria-expanded="false" aria-label="${hubOn ? `${hubOn[1]}, choose a page` : 'Activity, Recurring, Which card?'}">
         <span class="hub-btn">${icon(hubOn ? hubOn[0] : 'grid')}</span><span>${hubOn ? hubOn[1] : 'Browse'}</span></button>`
     + [TABS[2], TABS[3]].map(tab).join('');
   document.getElementById('hub-tab').onclick = () => toggleHub(active);
@@ -323,7 +322,6 @@ const TABS = [
 const HUB = [
   ['activity', 'Activity', '/activity', 'Every transaction'],
   ['recurring', 'Recurring', '/recurring', 'Subscriptions and bills'],
-  ['accounts', 'Accounts', '/accounts', 'Cards and balances'],
   ['cards', 'Which card?', '/cards', 'Best card for a purchase'],
 ];
 
@@ -1308,7 +1306,8 @@ async function renderActivity(params) {
   const catLead = !state.cat ? icon('filter', 'lead') : set ? `<span class="dot" style="background:${set.color}"></span>` : dot(state.cat);
 
   $app.innerHTML = `
-    ${merchant ? pageHead(nice(merchant), { back: ['Activity', '/activity'] }) : pageHead('Activity')}
+    ${(() => { const right = '<button type="button" class="btn quiet" id="selbtn">Select</button>';
+      return merchant ? pageHead(nice(merchant), { back: ['Activity', '/activity'], right }) : pageHead('Activity', { right }); })()}
     <div class="filters ${merchant ? '' : 'compact'}">
       ${merchant ? '' : `<label class="search">${icon('search')}<input id="q" type="search" placeholder="Search" value="${esc(state.q)}" aria-label="Search merchants"></label>
       <button type="button" class="filters-toggle ${activeCount ? 'is-set' : ''}" id="filtersbtn" aria-haspopup="dialog" aria-label="Filters${activeCount ? `, ${activeCount} on` : ''}">${icon('filter')}${activeCount ? `<span class="badge">${activeCount}</span>` : ''}</button>`}
@@ -1331,7 +1330,13 @@ async function renderActivity(params) {
     </div>
     ${lab ? '<section class="card card-pad label-sum fade-in" id="labelsum" aria-live="polite"></section>' : ''}
     <section class="card act-sum tint-accent fade-in" id="summary" aria-live="polite"></section>
-    <div id="list" class="fade-in"></div><div id="more" style="margin-top:16px"></div>`;
+    <div id="list" class="fade-in"></div><div id="more" style="margin-top:16px"></div>
+    <div class="sticky-save bulk-bar" id="bulkbar" hidden>
+      <div class="bulk-top"><span class="small" id="bulkcount" aria-live="polite">Tap transactions to pick them</span>
+        <button type="button" class="btn quiet" id="bulkall">All shown</button><button type="button" class="btn quiet" id="bulkdone">Done</button></div>
+      <div class="bulk-acts"><button type="button" class="btn secondary" id="bulkcat" disabled>${icon('filter')}Category</button>
+        <button type="button" class="btn secondary" id="bulklabel" disabled>${icon('tag')}Label</button>
+        <button type="button" class="btn secondary" id="bulksplit" disabled>Split…</button></div></div>`;
 
   // Summary card: totals, a bar chart over the range, and the split by category.
   // Clicking a bar narrows the dates to that day, week or month; clicking a category narrows the filter.
@@ -1378,7 +1383,7 @@ async function renderActivity(params) {
   const load = async (reset) => {
     const list = document.getElementById('list');
     const seq = ++loadSeq;
-    if (reset) { offset = 0; rowsById = {}; lastDate = ''; list.innerHTML = ''; }
+    if (reset) { offset = 0; rowsById = {}; lastDate = ''; list.innerHTML = ''; picked.clear(); paintPicked(); }
     const qs = filterQuery();
     qs.set('limit', 60); qs.set('offset', offset); qs.set('sort', state.sort);
     // the summary says which years are in view, so the list waits for it (both load at once)
@@ -1401,6 +1406,7 @@ async function renderActivity(params) {
     flush();
     if (!byDate && html && !reset) html = html.replace('<section class="card">', '<section class="card" style="margin-top:12px">');
     list.insertAdjacentHTML('beforeend', html);
+    if (selecting) list.querySelectorAll('[data-id]').forEach((b) => b.setAttribute('aria-pressed', String(picked.has(b.dataset.id))));
     document.getElementById('more').innerHTML = hasMore ? '<button class="btn secondary full" id="loadmore">Load more</button>' : '';
     if (hasMore) document.getElementById('loadmore').onclick = () => load(false);
   };
@@ -1412,9 +1418,69 @@ async function renderActivity(params) {
     if (next !== location.pathname + location.search) history.pushState(null, '', next);
     route();
   };
+  // Select: pick several transactions (or all shown) and change their category, label or split at once.
+  // Each one goes through its own route, so the rules for split pieces, linked Zelles and labels still apply.
+  let selecting = false;
+  const picked = new Set();
+  const paintPicked = () => {
+    const n = picked.size;
+    const count = document.getElementById('bulkcount');
+    if (!count) return;
+    count.textContent = n ? `${n} selected` : 'Tap transactions to pick them';
+    ['bulkcat', 'bulklabel', 'bulksplit'].forEach((id) => (document.getElementById(id).disabled = !n));
+  };
+  const setSelecting = (on) => {
+    selecting = on; picked.clear();
+    const list = document.getElementById('list');
+    list.classList.toggle('selecting', on);
+    list.querySelectorAll('[data-id]').forEach((b) => (on ? b.setAttribute('aria-pressed', 'false') : b.removeAttribute('aria-pressed')));
+    document.getElementById('bulkbar').hidden = !on;
+    document.getElementById('selbtn').style.display = on ? 'none' : ''; // .btn's display beats [hidden]
+    paintPicked();
+  };
+  document.getElementById('selbtn').onclick = () => setSelecting(true);
+  document.getElementById('bulkdone').onclick = () => setSelecting(false);
+  document.getElementById('bulkall').onclick = () => {
+    document.querySelectorAll('#list [data-id]').forEach((b) => { picked.add(b.dataset.id); b.setAttribute('aria-pressed', 'true'); });
+    paintPicked();
+  };
+  // one request per transaction, in order; what can't change is skipped and named in the toast
+  const runBulk = async (verb, call) => {
+    const ids = [...picked];
+    let done = 0;
+    const skipped = [];
+    toast(`${verb} ${ids.length}…`);
+    for (const id of ids) {
+      try { await call(id); done++; } catch (e) { skipped.push(`${nice(rowsById[id]?.merchant || rowsById[id]?.name || 'One')}: ${e.message}`); }
+    }
+    toast(skipped.length ? `${done} changed, ${skipped.length} skipped. ${skipped[0]}` : `${done} changed`);
+    setSelecting(false);
+    load(true);
+  };
+  const enc = encodeURIComponent;
+  document.getElementById('bulkcat').onclick = (e) => openMenu(e.currentTarget, {
+    title: `Category for ${picked.size}`, selected: '',
+    options: all.map((c) => ({ value: c, label: c, lead: dot(c) })),
+    onPick: (c) => runBulk('Changing', (id) => api(`/api/transactions/${enc(id)}`, { method: 'PATCH', body: { category: c } })),
+  });
+  document.getElementById('bulklabel').onclick = (e) => openMenu(e.currentTarget, {
+    title: `Label for ${picked.size}`, selected: '',
+    options: [...labels.map((l) => ({ value: String(l.id), label: l.name, sub: `· ${labelRange(l)}`, lead: icon('tag', 'lead') })),
+      ...(labels.length ? ['sep'] : []), { value: 'none', label: 'Remove label', lead: icon('x', 'lead') }],
+    onPick: (v) => runBulk(v === 'none' ? 'Removing from' : 'Labeling', (id) => (v === 'none'
+      ? api(`/api/transactions/${enc(id)}/label`, { method: 'DELETE' })
+      : api(`/api/transactions/${enc(id)}/label`, { method: 'PUT', body: { label_id: Number(v) } }))),
+  });
+  document.getElementById('bulksplit').onclick = () => bulkSplit(picked.size, all, (pieces) =>
+    runBulk('Splitting', (id) => api(`/api/transactions/${enc(id)}/split`, { method: 'PUT', body: { pieces } })));
   document.getElementById('list').onclick = (e) => {
     const b = e.target.closest('[data-id]');
-    if (b) editTx(rowsById[b.dataset.id], all, () => load(true));
+    if (!b) return;
+    if (!selecting) return editTx(rowsById[b.dataset.id], all, () => load(true));
+    const on = !picked.has(b.dataset.id);
+    if (on) picked.add(b.dataset.id); else picked.delete(b.dataset.id);
+    b.setAttribute('aria-pressed', String(on));
+    paintPicked();
   };
   if (!merchant) {
     document.getElementById('catbtn').onclick = (e) => openMenu(e.currentTarget, {
@@ -2093,6 +2159,48 @@ function labelPicks(box, date, startLabel, onPick) {
   }).catch(() => {});
 }
 
+/**
+ * Split several charges the same way, by percent: each piece takes its share of every charge,
+ * and what's left stays in each charge's own category.
+ */
+function bulkSplit(n, cats, onSplit) {
+  const pick = cats.filter((c) => !['Income', 'Transfer', SHARED].includes(c));
+  const pieces = partner ? [{ category: SHARED, pct: 50 }] : [{ category: pick[0], pct: 50 }];
+  const choices = [...(partner ? [SHARED] : []), ...pick];
+  let editing = null;
+  const s = openSheet(`<div class="sheet-head"><div class="grow"><div class="title">Split ${n} by percent</div>
+      <div class="meta">Each charge is split the same way; the rest stays in its own category</div></div></div>
+    <div class="rows sheet-rows" id="bpieces"></div>
+    <button type="button" class="btn quiet" id="baddp" style="margin:8px 0 16px">${icon('plus')}Add a piece</button>
+    <div class="meta neg" id="berr" style="margin-bottom:12px" hidden></div>
+    <div style="display:flex;gap:8px"><button class="btn secondary" id="bcancel" style="flex:1">Cancel</button><button class="btn" id="bsplit" style="flex:2">Split ${n}</button></div>`);
+  const box = s.querySelector('#bpieces');
+  const err = s.querySelector('#berr');
+  const draw = () => {
+    box.innerHTML = pieces.map((p, i) => `<div><button type="button" class="filter-btn grow" data-pc="${i}" aria-haspopup="listbox">${dot(p.category)}<span class="ellipsis">${esc(p.category)}</span>${icon('chevron', 'chev')}</button>
+      <span class="money-wrap pct-wrap"><input data-pp="${i}" inputmode="decimal" value="${p.pct}" aria-label="Percent to ${esc(p.category)}"><span aria-hidden="true">%</span></span>
+      ${pieces.length > 1 ? `<button type="button" class="icon-btn" data-px="${i}" aria-label="Remove this piece">${icon('x')}</button>` : ''}</div>
+      ${editing === i ? `<div class="bulk-cats"><div class="cat-grid">${choices.map((c) => `<button type="button" data-c="${esc(c)}" class="${c === p.category ? 'on' : ''}">${dot(c)}<span class="ellipsis">${esc(c === SHARED ? `Shared with ${partner.name}` : c)}</span></button>`).join('')}</div></div>` : ''}`).join('');
+    // a menu would replace this sheet on a phone, so the categories open right under the piece
+    box.querySelectorAll('[data-pc]').forEach((b) => (b.onclick = () => { editing = editing === Number(b.dataset.pc) ? null : Number(b.dataset.pc); draw(); }));
+    box.querySelectorAll('[data-c]').forEach((b) => (b.onclick = () => { pieces[editing].category = b.dataset.c; editing = null; draw(); }));
+    box.querySelectorAll('[data-pp]').forEach((i) => (i.oninput = () => (pieces[i.dataset.pp].pct = i.value.trim())));
+    box.querySelectorAll('[data-px]').forEach((b) => (b.onclick = () => { pieces.splice(Number(b.dataset.px), 1); editing = null; draw(); }));
+  };
+  draw();
+  s.querySelector('#baddp').onclick = () => { pieces.push({ category: pick[0], pct: 10 }); draw(); };
+  s.querySelector('#bcancel').onclick = closeSheet;
+  s.querySelector('#bsplit').onclick = () => {
+    const bad = pieces.find((p) => !/^\d+(\.\d+)?$/.test(String(p.pct)) || !(Number(p.pct) > 0));
+    const total = pieces.reduce((t, p) => t + Number(p.pct || 0), 0);
+    const msg = bad ? 'Each piece needs a percent above 0' : total >= 100 ? 'The pieces must add up to less than 100%, so some stays in each charge\'s own category' : '';
+    err.hidden = !msg; err.textContent = msg;
+    if (msg) return;
+    closeSheet();
+    onSplit(pieces.map((p) => ({ category: p.category, pct: Number(p.pct) })));
+  };
+}
+
 // ================= split: one charge across categories =================
 // Spending can be split; income, transfers, a Zelle that pays back a charge and a refunded charge can't (src/split.js)
 const canSplit = (t) => Boolean(t.amount) && !t.payback_of && !t.refunded_on && !t.shared_entry && !isZelleIn(t)
@@ -2495,15 +2603,20 @@ async function renderBudgets() {
     if (st === 'ok') return `<span class="status ok">${fmt(lim - s)} left</span>`;
     return '<span class="status sec">No budget set</span>';
   };
+  // With a budget set, each category's limit is a box: empty shows its automatic share (the placeholder),
+  // a number is its own limit, and the other categories in that budget share what's left
   const catRow = (c) => {
     const pct = c.limit ? c.spent / c.limit : 0;
     const st = statusOf(c.spent, c.limit);
+    const own = c.own ? String(c.limit) : '';
     return `<li class="${c.spent || c.limit ? '' : 'zero'}">
-      <div class="cat-line"><span class="dot" style="background:${catColor(c.category)}"></span><span class="grow">${esc(c.category)}</span>
-        <span class="num">${fmt(c.spent)}</span>${c.limit ? `<span class="num of">/ ${fmt(c.limit)}</span>` : ''}</div>
+      <div class="cat-line"><span class="dot" style="background:${catColor(c.category)}"></span><span class="grow ellipsis">${esc(c.category)}</span>
+        <span class="num">${fmt(c.spent)}</span>${c.limit != null ? `<span class="num of">/</span>
+        <span class="money-wrap cat-limit"><span aria-hidden="true">$</span><input data-b="cat:${esc(c.category)}" data-init="${own}" inputmode="decimal" placeholder="${Math.round(c.limit)}" value="${own}" aria-label="${esc(c.category)} limit for ${esc(monthName(ov.month))} in dollars, empty for automatic"></span>` : ''}</div>
       ${c.limit ? `<div class="mini-bar ${st}"><span style="width:${Math.max(0, Math.min(pct, 1)) * 100}%"></span></div>` : ''}</li>`;
   };
 
+  const ownSum = (key) => ov.groups.filter((g) => g.bucket === key).flatMap((g) => g.cats).filter((c) => c.own).reduce((s, c) => s + c.limit, 0);
   const bucketCard = (b) => {
     const gs = ov.groups.filter((g) => g.bucket === b.key);
     // Bills ring shows categories; Living ring shows groups
@@ -2528,6 +2641,7 @@ async function renderBudgets() {
         <div class="meta" style="margin:2px 0 8px">${COVERS[b.key]}</div>
         <div class="gcard-fig"><b class="num">${fmt(b.spent)}</b> <span class="sec">spent${b.limit ? ` of ${fmt(b.limit)}` : ' this month'}</span></div>
         ${words(b.spent, b.limit)}
+        ${b.limit && ownSum(b.key) > b.limit ? `<div class="meta neg" style="margin-top:6px">Categories you set add up to ${fmt(ownSum(b.key))}, more than this budget</div>` : ''}
         <label class="limit-field" style="margin-top:16px"><span class="limit-label">Budget for ${esc(monthShort)}</span>
           <span class="money-wrap"><span aria-hidden="true">$</span><input data-b="bucket:${esc(b.key)}" inputmode="decimal" placeholder="${Math.round(b.average) || 0}" value="${b.limit || ''}" aria-label="${esc(b.key)} budget for ${esc(monthName(ov.month))} in dollars"></span></label>
         <div class="meta since">${sinceNote(`bucket:${b.key}`)}</div>
@@ -2562,7 +2676,7 @@ async function renderBudgets() {
     <div class="buckets">${ov.buckets.map(bucketCard).join('')}</div>
     ${budgetIncomeCard(ov, incomeNote())}
     <p class="auto-note">${icon('budgets')}<span>${anyLimit
-      ? 'Category limits are set for you: each one gets a share of its budget in proportion to what you usually spend there.'
+      ? 'Each category gets a share of its budget in proportion to what you usually spend there (the gray amounts). Type a limit to set one yourself; the rest share what\'s left. Clear it to go back to automatic.'
       : 'Set your Living and Bills budgets above. Every category below then gets its own limit automatically, based on what you usually spend.'}</span></p>
 
     <h2 class="section-title">Living</h2>
@@ -2586,7 +2700,11 @@ async function renderBudgets() {
   document.getElementById('save').onclick = async () => {
     // saved for this month; later months follow unless they have their own
     const body = { month: ov.month };
-    $app.querySelectorAll('input[data-b]').forEach((i) => (body[i.dataset.b] = i.value ? Number(i.value) : 0));
+    // category boxes only when changed, so saving a budget doesn't pin every category's limit
+    $app.querySelectorAll('input[data-b]').forEach((i) => {
+      if ('init' in i.dataset && i.value.trim() === i.dataset.init) return;
+      body[i.dataset.b] = i.value ? Number(i.value) : 0;
+    });
     try { await api('/api/budgets', { method: 'PUT', body }); toast(`Saved for ${monthName(ov.month)} on`); route(); } catch (e) { toast(e.message); }
   };
   // month control, same as the Overview
@@ -2818,7 +2936,7 @@ async function renderCards() {
 }
 
 async function renderAccounts() {
-  renderNav('accounts');
+  renderNav('settings'); // Accounts lives inside Settings
   const { items, accounts, holdings, netWorth } = await api('/api/accounts');
   const instOf = Object.fromEntries(items.map((i) => [i.item_id, i.institution]));
   // Banks in a fixed order (Amex, then Bank of America, then the rest, investments last);
@@ -2834,7 +2952,7 @@ async function renderAccounts() {
   accounts.sort((a, b) => (itemPos[a.item_id] ?? 99) - (itemPos[b.item_id] ?? 99) || (order[a.type] ?? 9) - (order[b.type] ?? 9));
   const visible = accounts.filter((a) => !a.hidden);
 
-  $app.innerHTML = `${pageHead('Accounts', { right: `<a class="icon-btn" href="/settings" aria-label="Settings">${icon('settings')}</a>` })}
+  $app.innerHTML = `${pageHead('Accounts', { back: ['Settings', '/settings'] })}
     <div class="stats fade-in">
       <div class="card stat tint-teal"><div class="small sec">Net worth</div><div class="figure" data-count="${netWorth.total}">${fmt(netWorth.total)}</div></div>
       <div class="card stat tint-pos"><div class="small sec">Assets</div><div class="figure" data-count="${netWorth.assets}">${fmt(netWorth.assets)}</div></div>
@@ -3164,6 +3282,9 @@ async function renderSettings() {
     <span class="switch"><input type="checkbox" data-set="${key}" ${settings[key] === '1' ? 'checked' : ''}><span></span></span></label>`;
 
   $app.innerHTML = `${pageHead('Settings')}
+    <section class="card"><div class="rows">
+      <a class="row" href="/accounts">${icon('accounts', 'lead')}<span class="grow">Accounts<span class="meta" style="display:block">Cards, balances and bank connections</span></span>${icon('right')}</a>
+    </div></section>
     <div class="section-title">Email alerts</div>
     <section class="card"><div class="rows">
       ${toggle('budgetAlerts', 'Budget alerts', 'At 80% of a budget and when you go over')}

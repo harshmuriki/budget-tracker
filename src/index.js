@@ -4,7 +4,7 @@ import { syncAll, syncItem, getItem, refreshExtras } from './sync.js';
 import { plaidWebhook, ensureWebhooks, webhookUrl } from './webhooks.js';
 import { overview, recurring, categoryAverages, netWorth, monthlyTotals, investments, investmentHistory } from './insights.js';
 import { checkAlerts, sendSummary, sendEmail, isMondayLocal } from './email.js';
-import { CATEGORIES, NON_SPEND, NON_SPEND_SQL, BUDGET_KEYS, BUCKETS, GROUPS } from './categories.js';
+import { CATEGORIES, NON_SPEND, NON_SPEND_SQL, BUDGET_KEYS, CATEGORY_LIMIT_KEYS, BUCKETS, GROUPS } from './categories.js';
 import { CARD_CATALOG, catalogChoices } from './cards.js';
 import { yourCards, rankCards } from './advisor.js';
 import { refreshPerks } from './research.js';
@@ -502,7 +502,7 @@ route('GET', '/api/budgets', async (env, req, url) => ({
   // budgets and the groups inside them, so Activity can filter by "Living" or "Food"
   buckets: BUCKETS.map((b) => ({ key: b.key, color: b.color, cats: GROUPS.filter((g) => g.bucket === b.key).flatMap((g) => g.cats) })),
   groups: GROUPS.map((g) => ({ key: g.key, bucket: g.bucket, color: g.color, cats: g.cats })),
-  // keys: 'bucket:Bills' and 'bucket:Living'; category limits are derived from these
+  // keys: 'bucket:Bills' and 'bucket:Living', plus 'cat:<category>' for a category with its own limit
   budgets: (await budgetsFor(env.DB, monthOfParam(url.searchParams) || monthOf(localDate(env)))).limits,
   averages: await categoryAverages(env, monthOfParam(url.searchParams)),
 }));
@@ -515,7 +515,7 @@ route('PUT', '/api/budgets', async (env, req) => {
   const month = body.month || null;
   const stmts = [];
   for (const [category, limit] of Object.entries(body)) {
-    if (!BUDGET_KEYS.includes(category) && category !== INCOME_KEY) continue;
+    if (!BUDGET_KEYS.includes(category) && !CATEGORY_LIMIT_KEYS.includes(category) && category !== INCOME_KEY) continue;
     const n = Math.max(0, Number(limit) || 0);
     if (month) {
       stmts.push(env.DB.prepare('INSERT OR REPLACE INTO budget_months (month, category, monthly_limit) VALUES (?, ?, ?)').bind(month, category, n));

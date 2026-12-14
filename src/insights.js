@@ -131,7 +131,7 @@ export function budgetModel(byCat, limits = {}, averages = {}) {
   const bySpent = (a, b) => b.spent - a.spent || (b.limit || 0) - (a.limit || 0);
   const groups = GROUPS.map((g) => {
     const cats = g.cats
-      .map((c) => ({ category: c, spent: round(spentBy[c] || 0), limit: catLimits[c] != null ? round(catLimits[c]) : null, average: averages[c] || 0 }))
+      .map((c) => ({ category: c, spent: round(spentBy[c] || 0), limit: catLimits[c] != null ? round(catLimits[c]) : null, own: limits[`cat:${c}`] > 0, average: averages[c] || 0 }))
       .sort(bySpent);
     const hasLimit = limits[`bucket:${g.bucket}`] > 0;
     return {
