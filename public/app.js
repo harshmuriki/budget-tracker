@@ -821,6 +821,13 @@ function p2pOf(t) {
 // The card or account a charge went on: a tiny card in its Accounts-page color, short name, last four
 const acctChip = (t) => (t.account ? `<span class="chip-acct"><span class="mini-card ${cardStyle({ type: t.account_type, color: t.account_color }, t.account)}"${cardColor(t.account_color)} aria-hidden="true"></span><span class="ellipsis">${esc(shortAccount(t.account))}</span><span class="mask">${esc(t.mask || '')}</span></span>` : '');
 
+// "Everyday Checking ····2636", but not when the name already ends in its last four ("... ...2636"), and no dots without them
+const acctLabel = (name, mask) => {
+  const n = (name || '').trim();
+  const has = mask && n.endsWith(mask) && !/[0-9a-z]/i.test(n.charAt(n.length - mask.length - 1));
+  return mask && !has ? `${n} ····${mask}` : n;
+};
+
 // What your partner paid shows as your share: "Dinner · paid by Jane" (its account is "Paid by Jane")
 const paidByLine = (t) => `${nice(t.merchant || t.name)} · ${(t.account || 'Paid by your partner').replace(/^Paid/, 'paid')}`;
 
@@ -1865,7 +1872,7 @@ function editTx(t, cats, done) {
   if (!countMonths.includes(countIn)) countMonths.push(countIn);
   const s = openSheet(`
     <div class="sheet-head">${tile(t)}<div class="grow"><div class="title ellipsis">${esc(name)}</div>
-      <div class="meta">${esc(dayLabel(t.date, true))} · ${esc(t.account)} ····${esc(t.mask)}${t.pending ? ' · pending' : ''}${t.paid_now ? ' · paid from your bank right away' : ''}${t.refunded_on ? ` · refunded ${esc(dayLabel(t.refunded_on, true))}` : ''}</div></div>
+      <div class="meta">${esc(dayLabel(t.date, true))} · ${esc(acctLabel(t.account, t.mask))}${t.pending ? ' · pending' : ''}${t.paid_now ? ' · paid from your bank right away' : ''}${t.refunded_on ? ` · refunded ${esc(dayLabel(t.refunded_on, true))}` : ''}</div></div>
       <div class="amount ${t.amount < 0 ? 'in' : ''}" style="font-size:17px">${txAmt(t.amount)}</div></div>
     ${t.name && t.name !== t.merchant ? `<div class="meta" style="margin-top:8px">${esc(t.name)}</div>` : ''}
     ${t.shared_entry ? `<div class="sheet-label">${esc(t.account || 'Paid by your partner')}</div>
@@ -1960,7 +1967,7 @@ function editTx(t, cats, done) {
   if (pbList) {
     api(`/api/transactions/${encodeURIComponent(t.id)}/paybacks`).then((zs) => {
       pbList.innerHTML = zs.map((z) => `<div><span class="grow ellipsis">${esc(p2pOf(z) ? nice(p2pOf(z).who) : nice(z.merchant || z.name))}
-          <span class="meta" style="display:block">${esc(shortDay(z.date))} · ${esc(z.account)} ····${esc(z.mask)}</span></span>
+          <span class="meta" style="display:block">${esc(shortDay(z.date))} · ${esc(acctLabel(z.account, z.mask))}</span></span>
           <span class="amount in">${txAmt(z.amount)}</span><button type="button" class="btn danger" data-unlink="${esc(z.id)}">Unlink</button></div>`).join('')
         || '<div class="meta">None</div>';
       pbList.querySelectorAll('[data-unlink]').forEach((b) => (b.onclick = () => unlink(b.dataset.unlink)));
@@ -2002,14 +2009,16 @@ function pickPayback(t, done) {
     <div class="sheet-head"><div class="grow"><div class="title">Pays back…</div>
       <div class="meta">${esc(who ? `Zelle from ${nice(who)}` : nice(t.merchant || t.name))} · ${esc(shortDay(t.date))}</div></div>
       <div class="amount in" style="font-size:17px">${txAmt(t.amount)}</div></div>
-    <label class="search" style="margin-top:16px">${icon('search')}<input id="pb-q" type="search" placeholder="Search charges" aria-label="Search charges" autocomplete="off"></label>
+    <label class="search" style="display:block;margin-top:16px">${icon('search')}<input id="pb-q" type="search" placeholder="Search charges" aria-label="Search charges" autocomplete="off"></label>
     <div class="sheet-label" id="pb-label">Likely charges</div>
     <div class="rows sheet-rows" id="pb-list"><div class="meta">Loading…</div></div>
     <div style="display:flex;gap:8px;margin-top:16px"><button class="btn secondary" id="pb-cancel" style="flex:1">Cancel</button></div>`);
   const list = s.querySelector('#pb-list');
-  const row = (c) => `<button type="button" class="row" data-pick="${esc(c.id)}">${tile(c)}
+  // already paid back in full: still listed by a search, greyed out
+  const full = (c) => c.paid_back > 0 && c.paid_back >= c.amount - 0.01;
+  const row = (c) => `<button type="button" class="row" data-pick="${esc(c.id)}"${full(c) ? ' style="opacity:.5"' : ''}>${tile(c)}
     <span class="grow"><span class="title ellipsis" style="display:block">${esc(nice(c.merchant || c.name))}${c.split_of ? ` · ${esc(c.category)}` : ''}${c.like_last_time ? '<span class="tag">Like last time</span>' : ''}${c.pending ? '<span class="tag">pending</span>' : ''}</span>
-      <span class="tx-meta"><span class="tx-date">${esc(shortDay(c.date))}</span><span class="chip-cat" style="--c:${catColor(c.category)}">${esc(c.category)}</span>${c.share && c.share !== 'all' ? `<span class="tx-date">${esc(c.share)} of it</span>` : ''}${acctChip(c)}</span></span>
+      <span class="tx-meta"><span class="tx-date">${esc(shortDay(c.date))}</span><span class="chip-cat" style="--c:${catColor(c.category)}">${esc(c.category)}</span>${c.share && c.share !== 'all' ? `<span class="tx-date">${esc(c.share)} of it</span>` : ''}${c.paid_back > 0 ? `<span class="tx-date">${esc(fmt(c.paid_back))} of ${esc(fmt(c.amount))} paid back</span>` : ''}${acctChip(c)}</span></span>
     <span class="amount">${txAmt(c.amount)}</span></button>`;
   let seq = 0;
   const load = async (q) => {
