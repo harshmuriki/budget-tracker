@@ -1266,9 +1266,11 @@ function rangeFromParams(p) {
   const from = p.get('from');
   const to = isDay(p.get('to')) ? p.get('to') : from;
   if (isDay(from)) return { key: 'custom', from, to, label: from === to ? shortDay(from) : `${shortDay(from)} – ${shortDay(to)}` };
-  const preset = DATE_PRESETS.find((d) => d.key === p.get('dates'));
+  const preset = DATE_PRESETS.find((d) => d.key === (p.get('dates') || defaultDates(p.get('merchant'), p.get('label'), p.get('q'))));
   return preset ? { key: preset.key, label: preset.label } : ALL_TIME;
 }
+// Plain Activity opens on this month; a merchant's page, a label or a search looks at all time
+const defaultDates = (merchant, label, q) => (merchant || label || q ? 'all' : 'this-month');
 function activityUrl({ merchant, cat, range, sort, q, label }) {
   const p = new URLSearchParams();
   if (merchant) p.set('merchant', merchant);
@@ -1278,7 +1280,7 @@ function activityUrl({ merchant, cat, range, sort, q, label }) {
   // a range covering one whole calendar month is written as that month
   if (range.key === 'month' || (range.key === 'custom' && range.from === `${m}-01` && (range.to === monthEnd(m) || range.to === `${m}-31`))) p.set('month', m);
   else if (range.key === 'custom') { p.set('from', range.from); if (range.to !== range.from) p.set('to', range.to); }
-  else if (range.key !== 'all') p.set('dates', range.key);
+  else if (range.key !== defaultDates(merchant, !merchant && label, !merchant && q)) p.set('dates', range.key);
   if (sort && sort !== 'recent') p.set('sort', sort);
   if (q && !merchant) p.set('q', q);
   const s = p.toString();
