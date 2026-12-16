@@ -74,7 +74,7 @@ Verify changes by running the app and hitting the API / UI; there are no automat
 - Notes: `transactions.note` (your text, up to 1,000 chars), set with `PATCH /api/transactions/:id { note }` (empty clears it). A split charge has one note, on the parent; a piece's note is its parent's (list query), and setting it on a piece sets the parent's. Activity search matches notes; a posted transaction keeps its pending one's note.
 - Budget month is `COALESCE(t.budget_date, t.date)` (`COUNT_DATE`) — always use it for budget/spending totals, not `t.date`. `budget_date` is set from memos naming another month or by the user's "Counts in" choice.
 - Budgets carry forward: `budget_months` rows apply to that month and later until overridden; `budgets` is the fallback for earlier months; `monthly_limit 0` means "no budget". Expected income is stored the same way under `INCOME_KEY`.
-- Plaid Trial allows 10 connections total and deleting one does not free a slot — never unlink/relink; use Reconnect (update mode) instead.
+- Plaid Trial allows 10 connections total and deleting one does not free a slot — never unlink/relink; use Reconnect (update mode) instead. Every bank on the Accounts page has Reconnect, even a healthy one (`/api/link-token { item_id, select: true }` turns on account selection, so a replacement card can be shared); afterwards the app syncs that connection right away.
 
 ## Secrets and config
 

@@ -630,7 +630,8 @@ route('POST', '/api/items/:id/sync', async (env, req, url, params) => {
 
 // ---------- Plaid Link ----------
 route('POST', '/api/link-token', async (env, req, url) => {
-  const { kind = 'banking', item_id } = await req.json().catch(() => ({}));
+  // select: a reconnect you started yourself, which also lets you pick the accounts to share (a new card number)
+  const { kind = 'banking', item_id, select } = await req.json().catch(() => ({}));
   const body = { client_name: 'Budget', user: { client_user_id: 'owner' }, country_codes: ['US'], language: 'en' };
   if (webhookUrl(url.origin)) body.webhook = webhookUrl(url.origin);
   if (item_id) {
@@ -640,6 +641,7 @@ route('POST', '/api/link-token', async (env, req, url) => {
     // products this connection still needs your OK for: Link asks for it in the same flow
     const extra = (item.needs_consent || '').split(',').filter((p) => p === 'investments' || p === 'liabilities');
     if (extra.length) body.additional_consented_products = extra;
+    if (select) body.update = { account_selection_enabled: true };
   } else if (kind === 'investments') {
     body.products = ['investments'];
   } else {

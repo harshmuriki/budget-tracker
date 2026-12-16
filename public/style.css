@@ -1185,3 +1185,8 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .note-input { width: 100%; height: auto; min-height: 64px; padding: 10px 12px; border-radius: 12px; resize: vertical; font: inherit; font-size: 16px; line-height: 22px; }
 .tx-note { display: flex; min-width: 0; align-items: center; gap: 4px; margin-top: 4px; font-size: 12px; line-height: 16px; color: var(--ink-2); }
 .tx-note .i { width: 12px; height: 12px; flex: none; }
+
+/* Accounts: each bank's heading with its Reconnect link */
+.acct-head { display: flex; align-items: center; gap: 12px; }
+.acct-head > span { flex: 1; min-width: 0; }
+.acct-head .link-btn { font-size: 13px; flex: none; }

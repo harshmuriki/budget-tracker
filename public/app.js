@@ -2779,14 +2779,15 @@ function loadPlaid() {
   }));
 }
 
-async function openLink({ kind, item_id }) {
+async function openLink({ kind, item_id, select = false }) {
   try {
     await loadPlaid();
-    const { link_token } = await api('/api/link-token', { method: 'POST', body: { kind, item_id } });
+    const { link_token } = await api('/api/link-token', { method: 'POST', body: { kind, item_id, select } });
     window.Plaid.create({
       token: link_token,
       onSuccess: async (public_token, meta) => {
-        if (item_id) { await api(`/api/items/${item_id}/fixed`, { method: 'POST' }); toast('Connection updated'); }
+        // then pull whatever the bank has now (and any card you just added)
+        if (item_id) { await api(`/api/items/${item_id}/fixed`, { method: 'POST' }); toast('Connection updated'); await importHistory(item_id); }
         else {
           const r = await api('/api/exchange', { method: 'POST', body: { public_token, institution: meta.institution?.name || 'Bank', kind } });
           await importHistory(r.item_id);
@@ -2983,7 +2984,8 @@ async function renderAccounts() {
     <div class="cards">${visible.map((a) => paymentCard(a, instOf[a.item_id])).join('')}</div>
 
     ${items.map((it) => `
-      <div class="section-title">${esc(it.institution)} · synced ${esc(ago(it.last_sync))}</div>
+      <div class="section-title acct-head"><span class="ellipsis">${esc(it.institution)} · synced ${esc(ago(it.last_sync))}</span>
+        <button type="button" class="link-btn" data-relink="${esc(it.item_id)}" aria-label="Reconnect ${esc(it.institution)}">Reconnect</button></div>
       ${it.status !== 'ok' ? `<div class="notice">${icon('alert')}<div class="grow">Needs to reconnect<div class="meta">${esc(it.last_error || it.status)}</div></div><button class="btn" data-fix="${esc(it.item_id)}">Reconnect</button></div>`
         : it.needs_consent ? `<div class="notice">${icon('plus')}<div class="grow">More from ${esc(it.institution)}<div class="meta">Allow ${esc(consentWhat(it.needs_consent))}. It's a quick bank login and uses no new connection.</div></div><button class="btn" data-fix="${esc(it.item_id)}">Allow</button></div>` : ''}
       <section class="card"><div class="rows">
@@ -3006,6 +3008,8 @@ async function renderAccounts() {
     </section>`;
 
   $app.querySelectorAll('[data-fix]').forEach((b) => (b.onclick = () => openLink({ item_id: b.dataset.fix })));
+  // any connection, even a healthy one: sign in to the bank again and pick which accounts to share (no new connection used)
+  $app.querySelectorAll('[data-relink]').forEach((b) => (b.onclick = () => openLink({ item_id: b.dataset.relink, select: true })));
   $app.querySelectorAll('[data-link]').forEach((b) => (b.onclick = () => openLink({ kind: b.dataset.link })));
   $app.querySelectorAll('[data-color]').forEach((b) => (b.onclick = () => {
     const a = accounts.find((x) => x.account_id === b.dataset.color);
