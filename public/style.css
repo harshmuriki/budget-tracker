@@ -561,11 +561,11 @@ aside#side { display: none; }
 .btn:disabled { opacity: 0.5; }
 @media (min-width: 900px) { .btn { height: 36px; padding: 0 16px; } }
 
-input, select {
+input, select, textarea {
   font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line-2); border-radius: 10px;
   height: 44px; padding: 0 12px; width: 100%; transition: border-color 150ms var(--ease);
 }
-input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
 .search { position: relative; flex: 1; }
 .search .i { position: absolute; left: 12px; top: 13px; color: var(--ink-3); }
 .search input { padding-left: 40px; }
@@ -1180,3 +1180,8 @@ input:focus, select:focus { outline: none; border-color: var(--accent); box-shad
 .pct-wrap input { width: 84px; padding-left: 12px; padding-right: 28px; }
 .pct-wrap > span { left: auto; right: 12px; }
 .rows > .bulk-cats { display: block; padding: 4px 12px 12px; min-height: 0; border-top: 0; }
+
+/* Your note on a transaction */
+.note-input { width: 100%; height: auto; min-height: 64px; padding: 10px 12px; border-radius: 12px; resize: vertical; font: inherit; font-size: 16px; line-height: 22px; }
+.tx-note { display: flex; min-width: 0; align-items: center; gap: 4px; margin-top: 4px; font-size: 12px; line-height: 16px; color: var(--ink-2); }
+.tx-note .i { width: 12px; height: 12px; flex: none; }

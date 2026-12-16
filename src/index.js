@@ -159,7 +159,7 @@ function txFilters(p) {
   if (p.get('q')) {
     // % and _ in the search are plain characters, not wildcards
     const q = `%${p.get('q').replace(/[\\%_]/g, '\\$&')}%`;
-    where.push("(t.merchant LIKE ? ESCAPE '\\' OR t.name LIKE ? ESCAPE '\\')"); args.push(q, q);
+    where.push("(t.merchant LIKE ? ESCAPE '\\' OR t.name LIKE ? ESCAPE '\\' OR t.note LIKE ? ESCAPE '\\')"); args.push(q, q, q);
   }
   // one trip or event label (labels.id)
   const label = p.get('label') ? labelIdOf(p.get('label')) : null;
@@ -180,6 +180,7 @@ route('GET', '/api/transactions', async (env, req, url) => {
             t.payback_of, CASE WHEN t.payback_of IS NOT NULL THEN (SELECT COALESCE(c.merchant, c.name) FROM transactions c WHERE c.id = t.payback_of) END AS payback_merchant,
             (SELECT ROUND(-SUM(x.amount), 2) FROM transactions x WHERE x.payback_of = t.id) AS paid_back,
             t.label_id, (SELECT l.name FROM labels l WHERE l.id = t.label_id) AS label,
+            CASE WHEN t.split_of IS NULL THEN t.note ELSE (SELECT n.note FROM transactions n WHERE n.id = t.split_of) END AS note,
             t.shared_entry, t.shared_paid, t.split_pct, a.name AS account, a.mask, a.type AS account_type, a.color AS account_color
      FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
      WHERE ${where.join(' AND ')} AND a.hidden=0 ORDER BY ${TX_SORTS[p.get('sort')] || TX_SORTS.recent} LIMIT ? OFFSET ?`,
@@ -229,8 +230,9 @@ route('GET', '/api/transactions/summary', async (env, req, url) => {
 
 route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
   // countIn: 'YYYY-MM', the month this one counts toward in budgets (it can be the month before or after)
-  const { category, applyToMerchant, countIn } = await req.json();
+  const { category, applyToMerchant, countIn, note } = await req.json();
   if (category !== undefined && !CATEGORIES.includes(category)) return json({ error: 'Unknown category' }, 400);
+  if (note !== undefined && note !== null && (typeof note !== 'string' || note.length > 1000)) return json({ error: 'A note is text, up to 1,000 characters' }, 400);
   if (countIn !== undefined && !isMonth(countIn)) return json({ error: 'countIn must be YYYY-MM' }, 400);
   // Shared, Income and Transfer only where they fit (src/shared.js sharedCategoryError)
   const sharedError = category && await sharedCategoryError(env.DB, params.id, category);
@@ -244,12 +246,18 @@ route('PATCH', '/api/transactions/:id', async (env, req, url, params) => {
   // what you owe your partner for something she paid follows the entry (change it from Shared)
   if (tx.shared_entry && tx.category === 'Shared' && (category !== undefined || countIn !== undefined)) return json({ error: 'Change this from the Shared page' }, 400);
   const stmts = [];
+  // a note goes on the charge itself (a piece's note is its split charge's); empty clears it
+  if (note !== undefined) stmts.push(env.DB.prepare('UPDATE transactions SET note=? WHERE id=?').bind((note || '').trim() || null, tx.split_of || tx.id));
   // Its own month is saved as its own date (not NULL), so a note on it can't move it again. A piece counts in
   // its charge's month, so on a piece this moves the whole charge (and its pieces follow).
   if (countIn) stmts.push(env.DB.prepare('UPDATE transactions SET budget_date=? WHERE id=?').bind(countIn === tx.date.slice(0, 7) ? tx.date : `${countIn}-01`, tx.split_of || tx.id));
   let updated = 1;
   // Zelles linked to this charge follow its new category or month (paybackStatements)
-  if (!category) { if (stmts.length) await env.DB.batch([...stmts, ...paybackStatements(env.DB)]); return { ok: true, updated }; }
+  if (!category) {
+    if (countIn) await env.DB.batch([...stmts, ...paybackStatements(env.DB)]);
+    else if (stmts.length) await env.DB.batch(stmts); // only a note: nothing else to follow
+    return { ok: true, updated };
+  }
   stmts.push(env.DB.prepare('UPDATE transactions SET category=?, user_category=1 WHERE id=?').bind(category, params.id));
   // a piece changes on its own (and never makes a rule); the rest piece's category is its charge's
   if (tx.split_of) {
@@ -423,7 +431,7 @@ route('DELETE', '/api/transactions/:id/payback', async (env, req, url, params) =
 // split), the rest piece last. Each piece says how much has been paid back toward it.
 async function splitView(env, parentId) {
   const [parent, pieces] = await Promise.all([
-    first(env.DB, `SELECT ${CHARGE_COLS}, t.is_split, t.label_id, (SELECT l.name FROM labels l WHERE l.id = t.label_id) AS label,
+    first(env.DB, `SELECT ${CHARGE_COLS}, t.is_split, t.label_id, (SELECT l.name FROM labels l WHERE l.id = t.label_id) AS label, t.note,
         (SELECT x.date FROM transactions x WHERE x.refund_of = t.id) AS refunded_on ${CHARGE_FROM} WHERE t.id = ?`, parentId),
     all(env.DB, `SELECT t.id, t.split_of, t.category, t.amount, t.split_pct AS pct,
         (SELECT ROUND(-SUM(x.amount), 2) FROM transactions x WHERE x.payback_of = t.id) AS paid_back

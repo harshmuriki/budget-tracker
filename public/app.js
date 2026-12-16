@@ -40,6 +40,7 @@ const ICONS = {
   activity: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 8h8"/><path d="M8 12h8"/><path d="M8 16h5"/>',
   budgets: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
   recurring: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+  note: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/>',
   accounts: '<rect width="20" height="14" x="2" y="5" rx="2"/><path d="M2 10h20"/>',
   cards: '<rect width="20" height="14" x="2" y="5" rx="2"/><path d="m8 12 2.5 2.5L16 9"/>',
   settings: '<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
@@ -794,7 +795,15 @@ function txMeta(t, showDate, withYear) {
   const elsewhere = t.budget_date && t.budget_date.slice(0, 7) !== t.date.slice(0, 7);
   return `<span class="tx-meta">${showDate ? `<span class="tx-date">${esc(shortDay(t.date, withYear))}</span>` : ''}
     <span class="chip-cat" style="--c:${c}">${esc(t.split_of ? catName(t.category) : t.category)}</span>${t.label ? `<span class="chip-label">${icon('tag')}<span class="ellipsis">${esc(t.label)}</span></span>` : ''}${elsewhere ? `<span class="tx-date">counts in ${esc(monthName(t.budget_date.slice(0, 7), { month: 'short' }))}</span>` : ''}
-    ${t.paid_now ? '<span class="tx-date">paid from bank</span>' : ''}${t.paid_back > 0 ? `<span class="tx-date">${esc(fmt(t.paid_back))} paid back</span>` : ''}${t.payback_hint ? `<span class="tag link">Link to ${esc(nice(t.payback_hint))}?</span>` : ''}${t.shared_entry ? '' : acctChip(t)}${t.payback_of && p2pOf(t) ? `<span class="tx-memo">${esc(nice(p2pOf(t).who))}</span>` : ''}${p2pOf(t)?.memo ? `<span class="tx-memo">“${esc(p2pOf(t).memo)}”</span>` : ''}</span>`;
+    ${t.paid_now ? '<span class="tx-date">paid from bank</span>' : ''}${t.paid_back > 0 ? `<span class="tx-date">${esc(fmt(t.paid_back))} paid back</span>` : ''}${t.payback_hint ? `<span class="tag link">Link to ${esc(nice(t.payback_hint))}?</span>` : ''}${t.shared_entry ? '' : acctChip(t)}${t.payback_of && p2pOf(t) ? `<span class="tx-memo">${esc(nice(p2pOf(t).who))}</span>` : ''}${p2pOf(t)?.memo ? `<span class="tx-memo">“${esc(p2pOf(t).memo)}”</span>` : ''}</span>
+    ${t.note ? `<span class="tx-note">${icon('note')}<span class="ellipsis">${esc(t.note)}</span></span>` : ''}`;
+}
+
+// Your own note on a transaction (a split charge has one note for the whole charge)
+function noteField(note) {
+  return `<label class="sheet-label" for="tx-note" style="display:block;margin-top:0">Note</label>
+    <textarea id="tx-note" class="note-input" rows="2" maxlength="1000" placeholder="Add a note">${esc(note || '')}</textarea>
+    <div style="height:16px"></div>`;
 }
 
 // Money someone sent you through Zelle, Venmo and the like: it can pay back a charge (src/index.js paybackZelle)
@@ -1991,6 +2000,7 @@ function editTx(t, cats, done) {
       </div>
       <input type="url" id="icon-url" class="icon-url" placeholder="Image link, https://…" value="${esc(t.icon || '')}" ${t.icon ? '' : 'hidden'} autocomplete="off" spellcheck="false">
       <div style="height:20px"></div>` : ''}
+    ${noteField(t.note)}
     <div style="display:flex;gap:8px"><button class="btn secondary" id="cancel" style="flex:1">Cancel</button><button class="btn" id="save" style="flex:2">Save</button></div>`);
   s.querySelectorAll('[data-c]').forEach((b) => (b.onclick = () => {
     chosen = b.dataset.c; s.querySelectorAll('[data-c]').forEach((x) => x.classList.toggle('on', x === b));
@@ -2023,6 +2033,8 @@ function editTx(t, cats, done) {
   const startLabel = t.label_id ?? null;
   let labelChoice = startLabel;
   if ('label_id' in t) labelPicks(s.querySelector('#tx-labels'), t.date, startLabel, (l) => (labelChoice = l));
+  let alwaysTouched = false;
+  s.querySelector('#always')?.addEventListener('change', () => (alwaysTouched = true));
   s.querySelector('#cancel').onclick = closeSheet;
   s.querySelector('#split-btn')?.addEventListener('click', () => splitEditor(t, [], cats, done));
   // Shared with your partner: half of it becomes her piece (Shared) right away; the split sheet then lets you change it
@@ -2083,8 +2095,11 @@ function editTx(t, cats, done) {
       const always = Boolean(s.querySelector('#always')?.checked);
       const body = {};
       // only what changed: re-saving the same category would mark it as picked by you
-      if (chosen !== t.category || (always && countIn === startCountIn)) Object.assign(body, { category: chosen, applyToMerchant: always });
+      // a merchant rule only when you change the category or turn the switch on yourself (not when you only add a note)
+      if (chosen !== t.category || (always && alwaysTouched)) Object.assign(body, { category: chosen, applyToMerchant: always });
       if (countIn !== startCountIn) body.countIn = countIn;
+      const note = s.querySelector('#tx-note').value.trim();
+      if (note !== (t.note || '')) body.note = note;
       // taking a label off means that label never tags this one on its own again
       if (labelChoice !== startLabel) {
         await api(`/api/transactions/${encodeURIComponent(t.id)}/label`, labelChoice == null ? { method: 'DELETE' } : { method: 'PUT', body: { label_id: labelChoice } });
@@ -2242,6 +2257,7 @@ async function editSplit(id, cats, done, focusId) {
     <div class="seg-mini count-in" role="group" aria-label="Month it counts in">${countMonths.map((m) => `<button type="button" data-m="${m}" aria-pressed="${m === countIn}">${esc(monthName(m, { month: 'short' }))}</button>`).join('')}</div>
     <div class="meta" style="margin:8px 0 16px">Every piece counts in the same month</div>
     <div id="tx-labels"></div>
+    ${noteField(p.note)}
     <div style="display:flex;gap:8px"><button class="btn secondary" id="cancel" style="flex:1">Cancel</button><button class="btn" id="save" style="flex:2">Save</button></div>`);
   s.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => {
     countIn = b.dataset.m; s.querySelectorAll('[data-m]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
@@ -2278,7 +2294,11 @@ async function editSplit(id, cats, done, focusId) {
       if (labelChoice !== startLabel) {
         await api(`/api/transactions/${encodeURIComponent(p.id)}/label`, labelChoice == null ? { method: 'DELETE' } : { method: 'PUT', body: { label_id: labelChoice } });
       }
-      if (countIn !== startCountIn) await api(`/api/transactions/${encodeURIComponent(p.id)}`, { method: 'PATCH', body: { countIn } });
+      const note = s.querySelector('#tx-note').value.trim();
+      const body = {};
+      if (countIn !== startCountIn) body.countIn = countIn;
+      if (note !== (p.note || '')) body.note = note;
+      if (Object.keys(body).length) await api(`/api/transactions/${encodeURIComponent(p.id)}`, { method: 'PATCH', body });
       closeSheet(); toast('Saved'); done();
     } catch (e) { toast(e.message); }
   };
