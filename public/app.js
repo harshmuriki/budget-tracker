@@ -3297,6 +3297,57 @@ function openInvMonth(m) {
     }).join('')}</div>`);
 }
 
+const hourLabel = (h) => { const n = Number(h ?? 22); return `${n % 12 || 12} ${n < 12 ? 'AM' : 'PM'}`; };
+
+/**
+ * Phone notifications on this device: turn on (asks permission, subscribes with the app's key and saves it),
+ * test, turn off. iPhone only offers them to the app opened from the Home Screen (iOS 16.4+), not a Safari tab.
+ */
+async function pushSettings(box) {
+  const b64ToBytes = (s) => { const t = s.replace(/-/g, '+').replace(/_/g, '/'); return Uint8Array.from(atob(t + '='.repeat((4 - (t.length % 4)) % 4)), (c) => c.charCodeAt(0)); };
+  const show = (html) => { if (box.isConnected) box.innerHTML = html; };
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    const iphone = /iPhone|iPad/.test(navigator.userAgent);
+    return show(`<span class="grow small sec">${iphone
+      ? 'On iPhone, notifications work in the app on your Home Screen: in Safari tap Share, then Add to Home Screen, and open Budget from there.'
+      : 'This browser can\'t show notifications from the app.'}</span>`);
+  }
+  const reg = await navigator.serviceWorker.ready;
+  const draw = async () => {
+    const sub = await reg.pushManager.getSubscription();
+    if (Notification.permission === 'denied') {
+      return show('<span class="grow small sec">Notifications are blocked for Budget. Turn them on in Settings → Notifications → Budget, then come back.</span>');
+    }
+    if (!sub) {
+      show(`<span class="grow small">This device<span class="meta" style="display:block">Notifications are off here</span></span><button class="btn" id="push-on">Turn on</button>`);
+      box.querySelector('#push-on').onclick = async () => {
+        try {
+          if ((await Notification.requestPermission()) !== 'granted') { toast('Notifications were not allowed'); return draw(); }
+          const { publicKey } = await api('/api/push');
+          const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) });
+          await api('/api/push/devices', { method: 'POST', body: s.toJSON() });
+          toast('Notifications are on'); draw();
+        } catch (e) { toast(e.message); }
+      };
+      return;
+    }
+    // re-save it each visit: the browser can renew a subscription on its own
+    api('/api/push/devices', { method: 'POST', body: sub.toJSON() }).catch(() => {});
+    show(`<span class="grow small">This device<span class="meta" style="display:block">Notifications are on</span></span>
+      <button class="btn quiet" id="push-test">Send test</button><button class="btn quiet" id="push-off">Turn off</button>`);
+    box.querySelector('#push-test').onclick = async () => {
+      try { await api('/api/push/test', { method: 'POST', body: { endpoint: sub.endpoint } }); toast('Sent. It should show up in a few seconds'); } catch (e) { toast(e.message); }
+    };
+    box.querySelector('#push-off').onclick = async () => {
+      try {
+        await api('/api/push/devices', { method: 'DELETE', body: { endpoint: sub.endpoint } });
+        await sub.unsubscribe(); toast('Notifications are off on this device'); draw();
+      } catch (e) { toast(e.message); }
+    };
+  };
+  draw().catch((e) => show(`<span class="grow small neg">${esc(e.message)}</span>`));
+}
+
 async function renderSettings() {
   renderNav('settings');
   const [{ settings, email, plaidEnv }, rules, labels] = await Promise.all([api('/api/settings'), api('/api/rules'), api('/api/labels')]);
@@ -3306,6 +3357,13 @@ async function renderSettings() {
   $app.innerHTML = `${pageHead('Settings')}
     <section class="card"><div class="rows">
       <a class="row" href="/accounts">${icon('accounts', 'lead')}<span class="grow">Accounts<span class="meta" style="display:block">Cards, balances and bank connections</span></span>${icon('right')}</a>
+    </div></section>
+    <div class="section-title">Phone notifications</div>
+    <section class="card"><div class="rows">
+      <div id="push-state"><span class="grow small sec">Checking this device…</span></div>
+      ${toggle('pushNightly', 'Nightly check-in', `At ${esc(hourLabel(settings.nightlyHour))}: how many charges came in today and their total`)}
+      ${toggle('pushLarge', 'Large charges', 'When one purchase is over the large charge amount below')}
+      ${toggle('pushBudget', 'Budget alerts', 'At 80% of Living or Bills and when you go over')}
     </div></section>
     <div class="section-title">Email alerts</div>
     <section class="card"><div class="rows">
@@ -3348,6 +3406,7 @@ async function renderSettings() {
   $app.querySelectorAll('[data-set]').forEach((i) => (i.onchange = async () => {
     await api('/api/settings', { method: 'PUT', body: { [i.dataset.set]: i.checked ? '1' : '0' } }); toast('Saved');
   }));
+  pushSettings(document.getElementById('push-state'));
   document.getElementById('newlabel').onclick = () => editLabel(null, () => renderSettings());
   bindSharedSettings();
   $app.querySelectorAll('[data-label]').forEach((b) => (b.onclick = () => editLabel(labels.find((l) => String(l.id) === b.dataset.label), () => renderSettings())));

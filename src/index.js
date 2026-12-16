@@ -4,6 +4,7 @@ import { syncAll, syncItem, getItem, refreshExtras } from './sync.js';
 import { plaidWebhook, ensureWebhooks, webhookUrl } from './webhooks.js';
 import { overview, recurring, categoryAverages, netWorth, monthlyTotals, investments, investmentHistory } from './insights.js';
 import { checkAlerts, sendSummary, sendEmail, isMondayLocal } from './email.js';
+import { vapidKeys, savePushDevice, sendPush, nightlyCheckIn } from './push.js';
 import { CATEGORIES, NON_SPEND, NON_SPEND_SQL, BUDGET_KEYS, CATEGORY_LIMIT_KEYS, BUCKETS, GROUPS } from './categories.js';
 import { CARD_CATALOG, catalogChoices } from './cards.js';
 import { yourCards, rankCards } from './advisor.js';
@@ -705,6 +706,24 @@ route('POST', '/api/shared/entries', async (env, req) => addEntry(env.DB, await 
 route('PATCH', '/api/shared/entries/:id', async (env, req, url, params) => updateEntry(env.DB, params.id, await req.json()));
 route('DELETE', '/api/shared/entries/:id', (env, req, url, params) => deleteEntry(env.DB, params.id));
 
+// ---------- Phone notifications (Web Push, src/push.js) ----------
+// The public key a device subscribes with; this device's subscription; a test; the nightly check-in now
+route('GET', '/api/push', async (env) => ({ publicKey: (await vapidKeys(env.DB)).publicKey }));
+route('POST', '/api/push/devices', async (env, req, url) => savePushDevice(env.DB, await req.json(), url.origin));
+route('DELETE', '/api/push/devices', async (env, req) => {
+  const { endpoint } = await req.json();
+  await env.DB.prepare('DELETE FROM push_subs WHERE endpoint = ?').bind(String(endpoint || '')).run();
+  return { ok: true };
+});
+route('POST', '/api/push/test', async (env, req) => {
+  const { endpoint } = await req.json().catch(() => ({}));
+  const devices = endpoint ? await all(env.DB, 'SELECT endpoint, p256dh, auth, origin FROM push_subs WHERE endpoint = ?', endpoint) : null;
+  if (devices && !devices.length) return json({ error: 'This device is not signed up for notifications' }, 400);
+  const r = await sendPush(env, { title: 'Notifications are on', body: 'Budget can reach you here.', url: '/settings', tag: 'test' }, devices);
+  return r.sent ? { ok: true, ...r } : json({ error: 'The notification was not accepted. Turn notifications off and on again.' }, 502);
+});
+route('POST', '/api/push/nightly', async (env) => (await nightlyCheckIn(env, await getSettings(env.DB), { force: true })) || json({ error: 'No device has notifications on' }, 400));
+
 route('POST', '/api/test-email', async (env) => {
   const r = await sendEmail(env, 'Test email from Budget', '<p>Email alerts are working.</p>');
   return r.skipped ? json({ error: env.ALERT_EMAIL ? 'Email is not set up: add the RESEND_API_KEY secret' : 'Email is not set up: RESEND_API_KEY and ALERT_EMAIL are missing' }, 400) : { ok: true };
@@ -775,9 +794,15 @@ export default {
   async scheduled(event, env, ctx) {
     ctx.waitUntil((async () => {
       await ensureSchema(env.DB);
-      const r = await syncAll(env, { maxPages: 3 });
-      if (r.errors.length) console.log('sync errors', r.errors);
-      await checkAlerts(env, r.added).catch((e) => console.error('alerts', e));
+      // the hourly run syncs every other hour (as the old 2-hour cron did; 13:00 has its own run) and checks
+      // whether it's time for the nightly check-in on your phone
+      const hourly = event.cron === '0 * * * *';
+      if (!hourly || new Date(event.scheduledTime).getUTCHours() % 2 === 0) {
+        const r = await syncAll(env, { maxPages: 3 });
+        if (r.errors.length) console.log('sync errors', r.errors);
+        await checkAlerts(env, r.added).catch((e) => console.error('alerts', e));
+      }
+      if (hourly) await nightlyCheckIn(env, await getSettings(env.DB)).catch((e) => console.error('nightly', e));
       if (event.cron === '0 13 * * *') {
         const s = await getSettings(env.DB);
         if (s.dailyDigest === '1') await sendSummary(env, 'daily').catch((e) => console.error('daily', e));
