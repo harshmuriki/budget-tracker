@@ -40,6 +40,7 @@ const ICONS = {
   activity: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 8h8"/><path d="M8 12h8"/><path d="M8 16h5"/>',
   budgets: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
   recurring: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+  note: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/>',
   accounts: '<rect width="20" height="14" x="2" y="5" rx="2"/><path d="M2 10h20"/>',
   cards: '<rect width="20" height="14" x="2" y="5" rx="2"/><path d="m8 12 2.5 2.5L16 9"/>',
   settings: '<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
@@ -794,7 +795,15 @@ function txMeta(t, showDate, withYear) {
   const elsewhere = t.budget_date && t.budget_date.slice(0, 7) !== t.date.slice(0, 7);
   return `<span class="tx-meta">${showDate ? `<span class="tx-date">${esc(shortDay(t.date, withYear))}</span>` : ''}
     <span class="chip-cat" style="--c:${c}">${esc(t.split_of ? catName(t.category) : t.category)}</span>${t.label ? `<span class="chip-label">${icon('tag')}<span class="ellipsis">${esc(t.label)}</span></span>` : ''}${elsewhere ? `<span class="tx-date">counts in ${esc(monthName(t.budget_date.slice(0, 7), { month: 'short' }))}</span>` : ''}
-    ${t.paid_now ? '<span class="tx-date">paid from bank</span>' : ''}${t.paid_back > 0 ? `<span class="tx-date">${esc(fmt(t.paid_back))} paid back</span>` : ''}${t.payback_hint ? `<span class="tag link">Link to ${esc(nice(t.payback_hint))}?</span>` : ''}${t.shared_entry ? '' : acctChip(t)}${t.payback_of && p2pOf(t) ? `<span class="tx-memo">${esc(nice(p2pOf(t).who))}</span>` : ''}${p2pOf(t)?.memo ? `<span class="tx-memo">“${esc(p2pOf(t).memo)}”</span>` : ''}</span>`;
+    ${t.paid_now ? '<span class="tx-date">paid from bank</span>' : ''}${t.paid_back > 0 ? `<span class="tx-date">${esc(fmt(t.paid_back))} paid back</span>` : ''}${t.payback_hint ? `<span class="tag link">Link to ${esc(nice(t.payback_hint))}?</span>` : ''}${t.shared_entry ? '' : acctChip(t)}${t.payback_of && p2pOf(t) ? `<span class="tx-memo">${esc(nice(p2pOf(t).who))}</span>` : ''}${p2pOf(t)?.memo ? `<span class="tx-memo">“${esc(p2pOf(t).memo)}”</span>` : ''}</span>
+    ${t.note ? `<span class="tx-note">${icon('note')}<span class="ellipsis">${esc(t.note)}</span></span>` : ''}`;
+}
+
+// Your own note on a transaction (a split charge has one note for the whole charge)
+function noteField(note) {
+  return `<label class="sheet-label" for="tx-note" style="display:block;margin-top:0">Note</label>
+    <textarea id="tx-note" class="note-input" rows="2" maxlength="1000" placeholder="Add a note">${esc(note || '')}</textarea>
+    <div style="height:16px"></div>`;
 }
 
 // Money someone sent you through Zelle, Venmo and the like: it can pay back a charge (src/index.js paybackZelle)
@@ -1257,9 +1266,11 @@ function rangeFromParams(p) {
   const from = p.get('from');
   const to = isDay(p.get('to')) ? p.get('to') : from;
   if (isDay(from)) return { key: 'custom', from, to, label: from === to ? shortDay(from) : `${shortDay(from)} – ${shortDay(to)}` };
-  const preset = DATE_PRESETS.find((d) => d.key === p.get('dates'));
+  const preset = DATE_PRESETS.find((d) => d.key === (p.get('dates') || defaultDates(p.get('merchant'), p.get('label'), p.get('q'))));
   return preset ? { key: preset.key, label: preset.label } : ALL_TIME;
 }
+// Plain Activity opens on this month; a merchant's page, a label or a search looks at all time
+const defaultDates = (merchant, label, q) => (merchant || label || q ? 'all' : 'this-month');
 function activityUrl({ merchant, cat, range, sort, q, label }) {
   const p = new URLSearchParams();
   if (merchant) p.set('merchant', merchant);
@@ -1269,7 +1280,7 @@ function activityUrl({ merchant, cat, range, sort, q, label }) {
   // a range covering one whole calendar month is written as that month
   if (range.key === 'month' || (range.key === 'custom' && range.from === `${m}-01` && (range.to === monthEnd(m) || range.to === `${m}-31`))) p.set('month', m);
   else if (range.key === 'custom') { p.set('from', range.from); if (range.to !== range.from) p.set('to', range.to); }
-  else if (range.key !== 'all') p.set('dates', range.key);
+  else if (range.key !== defaultDates(merchant, !merchant && label, !merchant && q)) p.set('dates', range.key);
   if (sort && sort !== 'recent') p.set('sort', sort);
   if (q && !merchant) p.set('q', q);
   const s = p.toString();
@@ -1991,6 +2002,7 @@ function editTx(t, cats, done) {
       </div>
       <input type="url" id="icon-url" class="icon-url" placeholder="Image link, https://…" value="${esc(t.icon || '')}" ${t.icon ? '' : 'hidden'} autocomplete="off" spellcheck="false">
       <div style="height:20px"></div>` : ''}
+    ${noteField(t.note)}
     <div style="display:flex;gap:8px"><button class="btn secondary" id="cancel" style="flex:1">Cancel</button><button class="btn" id="save" style="flex:2">Save</button></div>`);
   s.querySelectorAll('[data-c]').forEach((b) => (b.onclick = () => {
     chosen = b.dataset.c; s.querySelectorAll('[data-c]').forEach((x) => x.classList.toggle('on', x === b));
@@ -2023,6 +2035,8 @@ function editTx(t, cats, done) {
   const startLabel = t.label_id ?? null;
   let labelChoice = startLabel;
   if ('label_id' in t) labelPicks(s.querySelector('#tx-labels'), t.date, startLabel, (l) => (labelChoice = l));
+  let alwaysTouched = false;
+  s.querySelector('#always')?.addEventListener('change', () => (alwaysTouched = true));
   s.querySelector('#cancel').onclick = closeSheet;
   s.querySelector('#split-btn')?.addEventListener('click', () => splitEditor(t, [], cats, done));
   // Shared with your partner: half of it becomes her piece (Shared) right away; the split sheet then lets you change it
@@ -2083,8 +2097,11 @@ function editTx(t, cats, done) {
       const always = Boolean(s.querySelector('#always')?.checked);
       const body = {};
       // only what changed: re-saving the same category would mark it as picked by you
-      if (chosen !== t.category || (always && countIn === startCountIn)) Object.assign(body, { category: chosen, applyToMerchant: always });
+      // a merchant rule only when you change the category or turn the switch on yourself (not when you only add a note)
+      if (chosen !== t.category || (always && alwaysTouched)) Object.assign(body, { category: chosen, applyToMerchant: always });
       if (countIn !== startCountIn) body.countIn = countIn;
+      const note = s.querySelector('#tx-note').value.trim();
+      if (note !== (t.note || '')) body.note = note;
       // taking a label off means that label never tags this one on its own again
       if (labelChoice !== startLabel) {
         await api(`/api/transactions/${encodeURIComponent(t.id)}/label`, labelChoice == null ? { method: 'DELETE' } : { method: 'PUT', body: { label_id: labelChoice } });
@@ -2242,6 +2259,7 @@ async function editSplit(id, cats, done, focusId) {
     <div class="seg-mini count-in" role="group" aria-label="Month it counts in">${countMonths.map((m) => `<button type="button" data-m="${m}" aria-pressed="${m === countIn}">${esc(monthName(m, { month: 'short' }))}</button>`).join('')}</div>
     <div class="meta" style="margin:8px 0 16px">Every piece counts in the same month</div>
     <div id="tx-labels"></div>
+    ${noteField(p.note)}
     <div style="display:flex;gap:8px"><button class="btn secondary" id="cancel" style="flex:1">Cancel</button><button class="btn" id="save" style="flex:2">Save</button></div>`);
   s.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => {
     countIn = b.dataset.m; s.querySelectorAll('[data-m]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
@@ -2278,7 +2296,11 @@ async function editSplit(id, cats, done, focusId) {
       if (labelChoice !== startLabel) {
         await api(`/api/transactions/${encodeURIComponent(p.id)}/label`, labelChoice == null ? { method: 'DELETE' } : { method: 'PUT', body: { label_id: labelChoice } });
       }
-      if (countIn !== startCountIn) await api(`/api/transactions/${encodeURIComponent(p.id)}`, { method: 'PATCH', body: { countIn } });
+      const note = s.querySelector('#tx-note').value.trim();
+      const body = {};
+      if (countIn !== startCountIn) body.countIn = countIn;
+      if (note !== (p.note || '')) body.note = note;
+      if (Object.keys(body).length) await api(`/api/transactions/${encodeURIComponent(p.id)}`, { method: 'PATCH', body });
       closeSheet(); toast('Saved'); done();
     } catch (e) { toast(e.message); }
   };
@@ -2757,14 +2779,15 @@ function loadPlaid() {
   }));
 }
 
-async function openLink({ kind, item_id }) {
+async function openLink({ kind, item_id, select = false }) {
   try {
     await loadPlaid();
-    const { link_token } = await api('/api/link-token', { method: 'POST', body: { kind, item_id } });
+    const { link_token } = await api('/api/link-token', { method: 'POST', body: { kind, item_id, select } });
     window.Plaid.create({
       token: link_token,
       onSuccess: async (public_token, meta) => {
-        if (item_id) { await api(`/api/items/${item_id}/fixed`, { method: 'POST' }); toast('Connection updated'); }
+        // then pull whatever the bank has now (and any card you just added)
+        if (item_id) { await api(`/api/items/${item_id}/fixed`, { method: 'POST' }); toast('Connection updated'); await importHistory(item_id); }
         else {
           const r = await api('/api/exchange', { method: 'POST', body: { public_token, institution: meta.institution?.name || 'Bank', kind } });
           await importHistory(r.item_id);
@@ -2961,7 +2984,8 @@ async function renderAccounts() {
     <div class="cards">${visible.map((a) => paymentCard(a, instOf[a.item_id])).join('')}</div>
 
     ${items.map((it) => `
-      <div class="section-title">${esc(it.institution)} · synced ${esc(ago(it.last_sync))}</div>
+      <div class="section-title acct-head"><span class="ellipsis">${esc(it.institution)} · synced ${esc(ago(it.last_sync))}</span>
+        <button type="button" class="link-btn" data-relink="${esc(it.item_id)}" aria-label="Reconnect ${esc(it.institution)}">Reconnect</button></div>
       ${it.status !== 'ok' ? `<div class="notice">${icon('alert')}<div class="grow">Needs to reconnect<div class="meta">${esc(it.last_error || it.status)}</div></div><button class="btn" data-fix="${esc(it.item_id)}">Reconnect</button></div>`
         : it.needs_consent ? `<div class="notice">${icon('plus')}<div class="grow">More from ${esc(it.institution)}<div class="meta">Allow ${esc(consentWhat(it.needs_consent))}. It's a quick bank login and uses no new connection.</div></div><button class="btn" data-fix="${esc(it.item_id)}">Allow</button></div>` : ''}
       <section class="card"><div class="rows">
@@ -2984,6 +3008,8 @@ async function renderAccounts() {
     </section>`;
 
   $app.querySelectorAll('[data-fix]').forEach((b) => (b.onclick = () => openLink({ item_id: b.dataset.fix })));
+  // any connection, even a healthy one: sign in to the bank again and pick which accounts to share (no new connection used)
+  $app.querySelectorAll('[data-relink]').forEach((b) => (b.onclick = () => openLink({ item_id: b.dataset.relink, select: true })));
   $app.querySelectorAll('[data-link]').forEach((b) => (b.onclick = () => openLink({ kind: b.dataset.link })));
   $app.querySelectorAll('[data-color]').forEach((b) => (b.onclick = () => {
     const a = accounts.find((x) => x.account_id === b.dataset.color);
@@ -3275,6 +3301,57 @@ function openInvMonth(m) {
     }).join('')}</div>`);
 }
 
+const hourLabel = (h) => { const n = Number(h ?? 22); return `${n % 12 || 12} ${n < 12 ? 'AM' : 'PM'}`; };
+
+/**
+ * Phone notifications on this device: turn on (asks permission, subscribes with the app's key and saves it),
+ * test, turn off. iPhone only offers them to the app opened from the Home Screen (iOS 16.4+), not a Safari tab.
+ */
+async function pushSettings(box) {
+  const b64ToBytes = (s) => { const t = s.replace(/-/g, '+').replace(/_/g, '/'); return Uint8Array.from(atob(t + '='.repeat((4 - (t.length % 4)) % 4)), (c) => c.charCodeAt(0)); };
+  const show = (html) => { if (box.isConnected) box.innerHTML = html; };
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    const iphone = /iPhone|iPad/.test(navigator.userAgent);
+    return show(`<span class="grow small sec">${iphone
+      ? 'On iPhone, notifications work in the app on your Home Screen: in Safari tap Share, then Add to Home Screen, and open Budget from there.'
+      : 'This browser can\'t show notifications from the app.'}</span>`);
+  }
+  const reg = await navigator.serviceWorker.ready;
+  const draw = async () => {
+    const sub = await reg.pushManager.getSubscription();
+    if (Notification.permission === 'denied') {
+      return show('<span class="grow small sec">Notifications are blocked for Budget. Turn them on in Settings → Notifications → Budget, then come back.</span>');
+    }
+    if (!sub) {
+      show(`<span class="grow small">This device<span class="meta" style="display:block">Notifications are off here</span></span><button class="btn" id="push-on">Turn on</button>`);
+      box.querySelector('#push-on').onclick = async () => {
+        try {
+          if ((await Notification.requestPermission()) !== 'granted') { toast('Notifications were not allowed'); return draw(); }
+          const { publicKey } = await api('/api/push');
+          const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) });
+          await api('/api/push/devices', { method: 'POST', body: s.toJSON() });
+          toast('Notifications are on'); draw();
+        } catch (e) { toast(e.message); }
+      };
+      return;
+    }
+    // re-save it each visit: the browser can renew a subscription on its own
+    api('/api/push/devices', { method: 'POST', body: sub.toJSON() }).catch(() => {});
+    show(`<span class="grow small">This device<span class="meta" style="display:block">Notifications are on</span></span>
+      <button class="btn quiet" id="push-test">Send test</button><button class="btn quiet" id="push-off">Turn off</button>`);
+    box.querySelector('#push-test').onclick = async () => {
+      try { await api('/api/push/test', { method: 'POST', body: { endpoint: sub.endpoint } }); toast('Sent. It should show up in a few seconds'); } catch (e) { toast(e.message); }
+    };
+    box.querySelector('#push-off').onclick = async () => {
+      try {
+        await api('/api/push/devices', { method: 'DELETE', body: { endpoint: sub.endpoint } });
+        await sub.unsubscribe(); toast('Notifications are off on this device'); draw();
+      } catch (e) { toast(e.message); }
+    };
+  };
+  draw().catch((e) => show(`<span class="grow small neg">${esc(e.message)}</span>`));
+}
+
 async function renderSettings() {
   renderNav('settings');
   const [{ settings, email, plaidEnv }, rules, labels] = await Promise.all([api('/api/settings'), api('/api/rules'), api('/api/labels')]);
@@ -3284,6 +3361,13 @@ async function renderSettings() {
   $app.innerHTML = `${pageHead('Settings')}
     <section class="card"><div class="rows">
       <a class="row" href="/accounts">${icon('accounts', 'lead')}<span class="grow">Accounts<span class="meta" style="display:block">Cards, balances and bank connections</span></span>${icon('right')}</a>
+    </div></section>
+    <div class="section-title">Phone notifications</div>
+    <section class="card"><div class="rows">
+      <div id="push-state"><span class="grow small sec">Checking this device…</span></div>
+      ${toggle('pushNightly', 'Nightly check-in', `At ${esc(hourLabel(settings.nightlyHour))}: how many charges came in today and their total`)}
+      ${toggle('pushLarge', 'Large charges', 'When one purchase is over the large charge amount below')}
+      ${toggle('pushBudget', 'Budget alerts', 'At 80% of Living or Bills and when you go over')}
     </div></section>
     <div class="section-title">Email alerts</div>
     <section class="card"><div class="rows">
@@ -3326,6 +3410,7 @@ async function renderSettings() {
   $app.querySelectorAll('[data-set]').forEach((i) => (i.onchange = async () => {
     await api('/api/settings', { method: 'PUT', body: { [i.dataset.set]: i.checked ? '1' : '0' } }); toast('Saved');
   }));
+  pushSettings(document.getElementById('push-state'));
   document.getElementById('newlabel').onclick = () => editLabel(null, () => renderSettings());
   bindSharedSettings();
   $app.querySelectorAll('[data-label]').forEach((b) => (b.onclick = () => editLabel(labels.find((l) => String(l.id) === b.dataset.label), () => renderSettings())));

@@ -2,6 +2,7 @@ import { all, first, getSettings, localDate, monthOf, nowIso, budgetsFor, NOT_RE
 import { overview, spendByCategory, recurring, budgetModel } from './insights.js';
 import { cleanName, wireName } from './names.js';
 import { NON_SPEND_SQL } from './categories.js';
+import { pushDevices, sendPush } from './push.js';
 
 const money = (n) => (n < 0 ? '-' : '') + '$' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -68,8 +69,15 @@ export async function checkAlerts(env, added) {
   const s = await getSettings(db);
   const sections = [];
   const marks = [];
+  // budget and large-charge alerts can go to email, to your phone, or both; each is marked sent once
+  const devices = s.pushLarge === '1' || s.pushBudget === '1' ? await pushDevices(db) : [];
+  const pushes = [];
+  const emailBudget = s.budgetAlerts === '1';
+  const emailLarge = s.largeTxAlerts === '1';
+  const pushBudget = s.pushBudget === '1' && devices.length > 0;
+  const pushLarge = s.pushLarge === '1' && devices.length > 0;
 
-  if (s.budgetAlerts === '1') {
+  if (emailBudget || pushBudget) {
     const month = monthOf(localDate(env));
     // the budgets in effect this month (a month can have its own)
     const budgets = Object.entries((await budgetsFor(db, month)).limits).filter(([k]) => k.startsWith('bucket:')).map(([category, monthly_limit]) => ({ category, monthly_limit }));
@@ -86,8 +94,9 @@ export async function checkAlerts(env, added) {
         if (pct < th) continue;
         const key = `budget:${b.category}:${month}:${th}`;
         if (!(await alreadySent(db, key))) {
-          lines.push(row(`${esc(label(b.category))} ${th === 1 ? '<b>over budget</b>' : 'at 80%'}`,
+          if (emailBudget) lines.push(row(`${esc(label(b.category))} ${th === 1 ? '<b>over budget</b>' : 'at 80%'}`,
             `${money(used)} of ${money(b.monthly_limit)}`, th === 1 ? '#b3261e' : '#9a6700'));
+          if (pushBudget) pushes.push({ title: `${label(b.category)} ${th === 1 ? 'is over budget' : 'is at 80%'}`, body: `${money(used)} of ${money(b.monthly_limit)} spent this month`, url: '/budgets', tag: `budget-${b.category.replace(/^bucket:/, '')}` });
           marks.push(markSent(db, key));
           if (th === 1) marks.push(markSent(db, `budget:${b.category}:${month}:0.8`));
         }
@@ -97,7 +106,7 @@ export async function checkAlerts(env, added) {
     if (lines.length) sections.push(`<h3 style="font-size:15px">Budgets</h3>${table(lines)}`);
   }
 
-  if (s.largeTxAlerts === '1' && added.length) {
+  if ((emailLarge || pushLarge) && added.length) {
     const threshold = Number(s.largeTxThreshold) || 200;
     const recent = new Date(Date.now() - 4 * 864e5).toISOString().slice(0, 10);
     const lines = [];
@@ -109,7 +118,9 @@ export async function checkAlerts(env, added) {
       // on a label kept out of budgets (a trip you're not counting): no alert
       if (await first(db, `SELECT 1 FROM transactions t WHERE t.id = ? AND NOT ${NOT_EXCLUDED}`, t.transaction_id)) continue;
       const acct = await first(db, 'SELECT name, mask FROM accounts WHERE account_id=?', t.account_id);
-      lines.push(row(`${esc(wireName(t.name) || t.merchant_name || cleanName(t.name))}<br><span style="color:#8a8a80;font-size:12px">${esc(t.date)} · ${esc(acct?.name)} ····${esc(acct?.mask)}${t.pending ? ' · pending' : ''}</span>`, money(t.amount)));
+      const who = wireName(t.name) || t.merchant_name || cleanName(t.name);
+      if (emailLarge) lines.push(row(`${esc(who)}<br><span style="color:#8a8a80;font-size:12px">${esc(t.date)} · ${esc(acct?.name)} ····${esc(acct?.mask)}${t.pending ? ' · pending' : ''}</span>`, money(t.amount)));
+      if (pushLarge) pushes.push({ title: `Large charge: ${money(t.amount)}`, body: `${who} · ${acct?.name || 'card'}${acct?.mask ? ` ····${acct.mask}` : ''}${t.pending ? ' · pending' : ''}`, url: `/activity?from=${t.date}`, tag: `large-${t.transaction_id.slice(0, 20)}`, urgency: 'high' });
       marks.push(markSent(db, key));
     }
     if (lines.length) sections.push(`<h3 style="font-size:15px">Large charges (over ${money(threshold)})</h3>${table(lines)}`);
@@ -134,8 +145,12 @@ export async function checkAlerts(env, added) {
     if (lines.length) sections.push(`<h3 style="font-size:15px">Card payments due</h3>${table(lines)}`);
   }
 
-  if (!sections.length) return { sent: false };
-  await sendEmail(env, 'Spending alert', sections.join(''));
+  if (!sections.length && !pushes.length) {
+    if (marks.length) await db.batch(marks);
+    return { sent: false };
+  }
+  if (sections.length) await sendEmail(env, 'Spending alert', sections.join(''));
+  for (const p of pushes) await sendPush(env, p, devices).catch((e) => console.error('push', e));
   if (marks.length) await db.batch(marks);
   return { sent: true };
 }

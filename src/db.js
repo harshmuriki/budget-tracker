@@ -38,6 +38,9 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS budget_months (month TEXT NOT NULL, category TEXT NOT NULL, monthly_limit REAL, PRIMARY KEY (month, category))`,
   `CREATE TABLE IF NOT EXISTS rules (id INTEGER PRIMARY KEY AUTOINCREMENT, pattern TEXT UNIQUE, category TEXT)`,
   `CREATE TABLE IF NOT EXISTS alerts_sent (key TEXT PRIMARY KEY, sent_at TEXT)`,
+  // Web Push (src/push.js): the app's VAPID key pair (one row) and each device with notifications on
+  `CREATE TABLE IF NOT EXISTS push_keys (id INTEGER PRIMARY KEY CHECK (id = 1), public_key TEXT NOT NULL, private_jwk TEXT NOT NULL, created_at TEXT)`,
+  `CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, origin TEXT, created_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`,
   // Per-merchant display choices: Plaid's logo, the category icon on a chosen tile color, or your own icon image
   `CREATE TABLE IF NOT EXISTS merchant_prefs (merchant TEXT PRIMARY KEY COLLATE NOCASE, hide_logo INTEGER DEFAULT 0, tile_color TEXT)`,
@@ -126,6 +129,7 @@ const MIGRATIONS = [
   // shared_paid = what she paid in all and split_pct = your share of it) and minus your share in Shared (-her)
   'ALTER TABLE transactions ADD COLUMN shared_entry TEXT',
   'ALTER TABLE transactions ADD COLUMN shared_paid REAL',
+  'ALTER TABLE transactions ADD COLUMN note TEXT', // your own note; a split charge's lives on the charge
   'CREATE INDEX IF NOT EXISTS tx_shared_entry ON transactions(shared_entry) WHERE shared_entry IS NOT NULL',
   // The few Shared rows by date: the balance with your partner and its history read only these
   "CREATE INDEX IF NOT EXISTS tx_shared ON transactions(date) WHERE category = 'Shared'",
@@ -258,6 +262,11 @@ export const DEFAULT_SETTINGS = {
   dailyDigest: '0',
   weeklySummary: '1',
   dueAlerts: '1', // email 3 days before a card payment is due (needs Plaid Liabilities)
+  // phone notifications (src/push.js), on devices that turned them on
+  pushNightly: '1', // the nightly check-in: today's charges
+  nightlyHour: '22', // its local hour, 0–23
+  pushLarge: '1',
+  pushBudget: '1',
 };
 
 // Your partner for shared expenses (src/shared.js), kept here and never in code: the name the app shows,

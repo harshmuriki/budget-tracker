@@ -174,6 +174,14 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
       ).bind(t.pending_transaction_id, t.transaction_id));
       stmts.push(db.prepare('UPDATE transactions SET payback_of=?2 WHERE payback_of=?1').bind(t.pending_transaction_id, t.transaction_id));
     }
+    // ...and your note on it
+    for (const t of added) {
+      if (!t.pending_transaction_id) continue;
+      stmts.push(db.prepare(
+        `UPDATE transactions SET note=(SELECT note FROM transactions WHERE id=?1)
+         WHERE id=?2 AND note IS NULL AND EXISTS (SELECT 1 FROM transactions WHERE id=?1 AND note IS NOT NULL)`,
+      ).bind(t.pending_transaction_id, t.transaction_id));
+    }
     // ...and its trip label (or that you took one off it)
     for (const t of added) {
       if (!t.pending_transaction_id) continue;

@@ -36,7 +36,7 @@ TIMEZONE = "America/New_York"
 
 [triggers]
 # Every 2 hours: sync + alerts.  13:00 UTC (8-9am Eastern): daily digest / Monday weekly summary.
-crons = ["0 */2 * * *", "0 13 * * *"]
+crons = ["0 * * * *", "0 13 * * *"] # hourly: sync every other hour + the nightly phone check-in; 13:00 UTC: summaries
 
 # Staging: a second Worker (margin-staging, on workers.dev) with its own database holding a copy of
 # production made by scripts/refresh-staging.sh (Plaid tokens removed). No crons, no Plaid or email
