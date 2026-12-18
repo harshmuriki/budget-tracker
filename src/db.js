@@ -130,6 +130,7 @@ const MIGRATIONS = [
   'ALTER TABLE transactions ADD COLUMN shared_entry TEXT',
   'ALTER TABLE transactions ADD COLUMN shared_paid REAL',
   'ALTER TABLE transactions ADD COLUMN note TEXT', // your own note; a split charge's lives on the charge
+  'ALTER TABLE transactions ADD COLUMN mcc TEXT', // merchant category code from Plaid (card charges), for card rewards
   'CREATE INDEX IF NOT EXISTS tx_shared_entry ON transactions(shared_entry) WHERE shared_entry IS NOT NULL',
   // The few Shared rows by date: the balance with your partner and its history read only these
   "CREATE INDEX IF NOT EXISTS tx_shared ON transactions(date) WHERE category = 'Shared'",

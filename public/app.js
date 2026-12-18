@@ -799,6 +799,16 @@ function txMeta(t, showDate, withYear) {
     ${t.note ? `<span class="tx-note">${icon('note')}<span class="ellipsis">${esc(t.note)}</span></span>` : ''}`;
 }
 
+// "Earned 3% cash back ($1.20) on Savor · your best card for this", or what your best card would have earned instead
+function rewardsLine(r) {
+  const card = `${esc(r.card.name)} <span class="mono">····${esc(r.card.mask)}</span>`;
+  const coded = r.coded ? ` · coded as ${esc(r.coded)}` : '';
+  const earned = `Earned ${esc(r.card.text)} (${esc(fmt(r.earned))}) on ${card}`;
+  return `<div class="tx-rewards ${r.better ? 'miss' : 'best'}">${icon('cards')}<span class="grow">${r.better
+    ? `${earned}. <b>${esc(r.better.name)} <span class="mono">····${esc(r.better.mask)}</span></b> would have earned ${esc(r.better.text)}, ${esc(fmt(r.missed))} more${coded}`
+    : `${earned} · about as good as your cards get here${coded}`}</span></div>`;
+}
+
 // Your own note on a transaction (a split charge has one note for the whole charge)
 function noteField(note) {
   return `<label class="sheet-label" for="tx-note" style="display:block;margin-top:0">Note</label>
@@ -1968,6 +1978,7 @@ function editTx(t, cats, done) {
       <div class="meta">${esc(dayLabel(t.date, true))} · ${esc(acctLabel(t.account, t.mask))}${t.pending ? ' · pending' : ''}${t.paid_now ? ' · paid from your bank right away' : ''}${t.refunded_on ? ` · refunded ${esc(dayLabel(t.refunded_on, true))}` : ''}</div></div>
       <div class="amount ${t.amount < 0 ? 'in' : ''}" style="font-size:17px">${txAmt(t.amount)}</div></div>
     ${t.name && t.name !== t.merchant ? `<div class="meta" style="margin-top:8px">${esc(t.name)}</div>` : ''}
+    <div id="tx-rewards"></div>
     ${t.shared_entry ? `<div class="sheet-label">${esc(t.account || 'Paid by your partner')}</div>
       <div class="payback-row"><span class="grow">${esc(fmt(t.shared_paid))} in all · your share ${esc(fmt(t.amount))}</span>
         <button type="button" class="btn secondary" id="entry-edit">Edit</button></div>` : ''}
@@ -2004,6 +2015,13 @@ function editTx(t, cats, done) {
       <div style="height:20px"></div>` : ''}
     ${noteField(t.note)}
     <div style="display:flex;gap:8px"><button class="btn secondary" id="cancel" style="flex:1">Cancel</button><button class="btn" id="save" style="flex:2">Save</button></div>`);
+  // Card rewards on a charge: what the card you paid with earned, and what your best card would have (loads after the sheet)
+  if (t.amount > 0 && !t.shared_entry && !t.payback_of) {
+    api(`/api/transactions/${encodeURIComponent(t.id)}/rewards`).then(({ rewards: r }) => {
+      const box = s.querySelector('#tx-rewards');
+      if (r && box) box.innerHTML = rewardsLine(r);
+    }).catch(() => {});
+  }
   s.querySelectorAll('[data-c]').forEach((b) => (b.onclick = () => {
     chosen = b.dataset.c; s.querySelectorAll('[data-c]').forEach((x) => x.classList.toggle('on', x === b));
   }));
@@ -2853,91 +2871,169 @@ function paymentCard(a, inst) {
 }
 
 // ================= Which card? =================
-// You say what you're buying; an OpenAI model ranks your cards from their saved perks (src/cards.js)
+// Type a store or a category and every card shows its rate at once: worked out on the server from each card's
+// saved perks and your past charges there (no AI). A store you've never paid at can still be asked about (OpenAI).
 async function renderCards() {
   renderNav('cards');
-  const { cards, catalog } = await api('/api/cards');
+  const { cards, catalog, categories = [], extras = [], merchants = [] } = await api('/api/cards');
   const unitMark = (c) => (/cash/i.test(c.unit || '') ? '%' : 'x');
   const perkLine = (c, e) => `${e.rate}${unitMark(c)} · ${esc(e.note)}`;
   const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
-  // Each card's perks, with where they came from: the last web lookup, or the hand-kept list
+  const cardName = (c) => `<span class="acct-name"><span class="ellipsis title">${esc(c.name)}</span><span class="muted mono">····${esc(c.mask)}</span></span>`;
+  const pctText = (p) => (p == null ? '—' : `${+p.toFixed(2)}%`);
+
+  // Your cards, one line each (fee and top rate); open one for its full perks and where they came from
   const cardRows = (list) => list.map((a) => {
     const c = a.card;
     const from = a.perks_from === 'web' ? `Looked up ${esc(shortDate(a.checked_at.slice(0, 10)))}`
       : a.perks_from === 'saved' ? 'Saved by hand, not looked up yet' : '';
-    return `<div class="card-perks">
-      <span class="grow" style="min-width:0">
-        <span class="acct-name"><span class="ellipsis title">${esc(a.name)}</span><span class="muted mono">····${esc(a.mask)}</span></span>
-        ${c ? `<span class="meta" style="display:block">${esc(c.issuer)} · ${c.annualFee ? `${fmt(c.annualFee)} a year` : 'no annual fee'}${c.foreignFee ? ' · foreign fees' : ''} · ${c.base ?? 1}${unitMark(c)} on everything else</span>
+    const top = c ? Math.max(c.base ?? 1, ...c.earn.map((e) => e.rate)) : null;
+    const line = c ? `${c.annualFee ? `${fmt(c.annualFee)} a year` : 'No annual fee'} · up to ${top}${unitMark(c)}`
+      : a.type === 'credit' ? 'No perks yet' : 'Debit card · no rewards';
+    return `<details class="card-perks">
+      <summary><span class="grow" style="min-width:0">${cardName(a)}<span class="meta" style="display:block">${esc(line)}</span></span>${icon('chevron', 'chev')}</summary>
+      <div class="perks-body">
+        ${c ? `<span class="meta" style="display:block">${esc(c.issuer)}${c.foreignFee ? ' · foreign fees' : ''} · ${c.base ?? 1}${unitMark(c)} on everything else</span>
           <ul class="perks small">${c.earn.map((e) => `<li>${perkLine(c, e)}</li>`).join('')}${c.perks.map((p) => `<li class="sec">${esc(p)}</li>`).join('')}</ul>
           <span class="meta" style="display:block;margin-top:6px">${from}${c.sources?.length ? ` · ${c.sources.map((u) => `<a class="src" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(host(u))}</a>`).join(', ')}` : ''}</span>`
-        : `<span class="meta" style="display:block">${a.type === 'credit' ? 'No perks yet: tap Look up perks' : 'Debit card · no rewards'}</span>`}
+        : `<span class="meta" style="display:block">${a.type === 'credit' ? 'Tap Look up perks to find this card’s rewards' : 'Debit cards earn nothing, so any credit card beats it'}</span>`}
         ${a.lookup_error ? `<span class="meta neg" style="display:block">Last lookup failed: ${esc(a.lookup_error)}</span>` : ''}
-      </span>
-      ${a.type === 'credit' ? `<button class="btn quiet" id="m-${esc(a.account_id)}" data-match="${esc(a.account_id)}">${c ? 'Change' : 'Pick card'}</button>` : ''}
-    </div>`;
+        ${a.type === 'credit' ? `<button class="btn quiet" id="m-${esc(a.account_id)}" data-match="${esc(a.account_id)}" style="margin-top:8px">${c ? 'Wrong card? Change' : 'Pick card'}</button>` : ''}
+      </div>
+    </details>`;
   }).join('');
 
-  $app.innerHTML = `${pageHead('Which card?', { sub: 'Say what you’re buying and get your cards from best to worst' })}
+  // Every card for one purchase, best first
+  const rankList = (ranking) => `<ol class="rows ranked">${ranking.map((c, i) => `<li class="${i === 0 && c.pct > 0 ? 'best' : ''}">
+      <span class="rank mono">${i + 1}</span>
+      <span class="grow" style="min-width:0">${cardName(c)}<span class="meta" style="display:block">${esc(c.why)}</span></span>
+      <span class="value"><b>${esc(pctText(c.pct))}</b>${c.pct != null && !/%/.test(c.text.split(' ')[0]) ? `<span class="meta">${esc(c.text.replace(/\s*\(~[\d.]+%\)/, ''))}</span>` : ''}</span>
+    </li>`).join('')}</ol>`;
+
+  // The cheat sheet: the best card for each category you spend in (most spent first); open one for every card
+  const cheat = categories.map((x) => {
+    const [best, next] = x.ranking;
+    return `<details class="cheat">
+      <summary>${x.category === 'Everything else' ? '<span class="dot" style="background:var(--ink-3)"></span>' : dot(x.category)}
+        <span class="grow" style="min-width:0"><span class="title ellipsis" style="display:block">${esc(x.category)}</span>
+          <span class="meta ellipsis" style="display:block">${esc(best?.name || '')} ····${esc(best?.mask || '')}${next && next.pct != null ? ` · then ${esc(next.name)} ${esc(pctText(next.pct))}` : ''}</span></span>
+        <b class="mono">${esc(pctText(best?.pct))}</b></summary>
+      ${rankList(x.ranking)}
+    </details>`;
+  }).join('');
+  const extraRows = extras.map((e) => `<div><span class="grow" style="min-width:0"><span class="title ellipsis" style="display:block">${esc(e.merchants.join(', '))}</span><span class="meta ellipsis" style="display:block">${esc(e.name)} ····${esc(e.mask)}</span></span><b class="mono">${esc(pctText(e.pct))}</b></div>`).join('');
+
+  $app.innerHTML = `${pageHead('Which card?', { sub: 'Type a store or a category to see what each card earns there' })}
     <form id="ask" class="ask fade-in">
-      <label class="search">${icon('search')}<input id="purchase" type="text" maxlength="300" placeholder="What are you buying?" aria-label="What are you buying?" autocomplete="off" enterkeyhint="go"></label>
-      <button class="btn" type="submit">Ask</button>
+      <label class="search">${icon('search')}<input id="purchase" type="search" maxlength="300" placeholder="Walmart, groceries, gas…" aria-label="Store or category" autocomplete="off" enterkeyhint="search"></label>
     </form>
     <div id="answer"></div>
+    <div id="cheat-wrap">
+      ${categories.length ? `<div class="section-title">Best card for…</div><section class="card cheat-list">${cheat}</section>` : ''}
+      ${extras.length ? `<div class="section-title">Only at certain places</div><section class="card"><div class="rows">${extraRows}</div></section>` : ''}
+    </div>
 
     <div class="section-title row-title"><span>Your cards</span><button class="btn quiet" id="lookup" type="button">${icon('sync')}Look up perks</button></div>
     <section class="card"><div class="rows" id="card-rows">${cardRows(cards)}</div></section>
-    <p class="small muted">Perks come from each card’s public pages, looked up on the web every 30 days or when you tap Look up perks. Card-linked offers (Amex Offers and the like) need your bank login, so they aren’t included.</p>`;
+    <p class="small muted">Rates come from each card’s public pages, looked up on the web every 30 days or when you tap Look up perks, and from how your past charges at a store were coded. Card-linked offers (Amex Offers and the like) aren’t included.</p>`;
 
-  // Look every card up on the web again (about half a minute)
+  // Look every card up on the web again (about half a minute), then redraw with the new rates
   document.getElementById('lookup').onclick = async (e) => {
     const b = e.currentTarget;
     b.disabled = true; b.lastChild.textContent = 'Looking up…';
     try {
       const r = await api('/api/cards/refresh', { method: 'POST', body: {} });
-      cards.splice(0, cards.length, ...r.cards);
-      document.getElementById('card-rows').innerHTML = cardRows(cards);
-      wireMatch();
       const failed = r.report.filter((x) => !x.ok).length;
       toast(failed ? `${failed} card${failed > 1 ? 's' : ''} couldn’t be looked up` : 'Card perks updated');
-    } catch (err) { if (err.message !== 'Wrong password') toast(err.message); }
-    finally { b.disabled = false; b.lastChild.textContent = 'Look up perks'; }
+      route();
+    } catch (err) { if (err.message !== 'Wrong password') toast(err.message); b.disabled = false; b.lastChild.textContent = 'Look up perks'; }
   };
 
+  // Words that name a category without saying it ("gas" is Car)
+  const SYNONYMS = { gas: 'Car', fuel: 'Car', parking: 'Car', food: 'Dining', restaurant: 'Dining', restaurants: 'Dining', takeout: 'Dining',
+    coffee: 'Dining', grocery: 'Groceries', supermarket: 'Groceries', flight: 'Travel', flights: 'Travel', hotel: 'Travel', hotels: 'Travel',
+    airline: 'Travel', uber: 'Transport', lyft: 'Transport', movies: 'Entertainment', concert: 'Entertainment', tickets: 'Entertainment',
+    streaming: 'Subscriptions', rent: 'Housing', amazon: 'Shopping', online: 'Shopping' };
   const input = document.getElementById('purchase');
-  input.focus({ preventScroll: true });
-  document.getElementById('ask').onsubmit = async (e) => {
-    e.preventDefault();
-    const purchase = input.value.trim();
-    if (!purchase) return;
-    const out = document.getElementById('answer');
-    const btn = e.submitter || document.querySelector('#ask .btn');
+  const out = document.getElementById('answer');
+  const wrap = document.getElementById('cheat-wrap');
+  let picked = null; // a merchant chip you tapped among several matches
+  const askBtn = (q, main) => `<button type="button" class="btn ${main ? '' : 'quiet'} full" id="ask-ai" style="margin-top:${main ? 4 : 0}px">${icon('search')}Ask AI about “${esc(q)}”</button>`;
+
+  // Matches as you type: your stores (most-used first, names starting with what you typed before the rest),
+  // categories by name or a common word for them, and merchant-only bonuses
+  const show = () => {
+    const raw = input.value.trim();
+    const q = raw.toLowerCase();
+    wrap.hidden = Boolean(q);
+    if (!q) { out.innerHTML = ''; return; }
+    const ms = merchants.filter((m) => m.merchant.toLowerCase().includes(q))
+      .sort((a, b) => (b.merchant.toLowerCase().startsWith(q) - a.merchant.toLowerCase().startsWith(q)) || b.n - a.n);
+    const syn = SYNONYMS[q] || Object.entries(SYNONYMS).find(([w]) => q.length >= 3 && w.startsWith(q))?.[1];
+    let cs = categories.filter((c) => c.category !== 'Everything else' && (c.category.toLowerCase().startsWith(q) || c.category === syn));
+    // a category no card has a bonus on ("gas" when none pays extra for it): every card's everyday rate
+    const plain = !cs.length && (syn || Object.keys(CAT_COLORS).find((c) => q.length >= 3 && c.toLowerCase().startsWith(q)));
+    if (plain && !['Income', 'Transfer', SHARED].includes(plain)) cs = [{ ...categories[categories.length - 1], category: plain, none: true }];
+    const xs = extras.filter((e) => e.merchants.some((m) => m.toLowerCase().includes(q)));
+    const m = ms.find((x) => x.merchant === picked) || ms[0];
+    let html = '';
+    if (m) {
+      html += `<div class="section-title">${esc(nice(m.merchant))} <span class="muted">· ${esc(m.category)}, ${m.n} charge${m.n > 1 ? 's' : ''}</span></div>
+        <section class="card">${rankList(m.ranking)}</section>`;
+      if (ms.length > 1) html += `<div class="chips-row">${ms.slice(0, 8).map((x) => `<button type="button" class="chip ${x === m ? 'on' : ''}" data-merchant="${esc(x.merchant)}">${esc(nice(x.merchant))}</button>`).join('')}</div>`;
+    }
+    for (const c of cs.slice(0, m ? 1 : 2)) {
+      html += `<div class="section-title">${dot(c.category)} ${esc(c.category)}${c.none ? ' <span class="muted">· no card pays extra here</span>' : ''}</div><section class="card">${rankList(c.ranking)}</section>`;
+    }
+    if (xs.length) html += `<section class="card"><div class="rows">${xs.map((e) => `<div><span class="grow" style="min-width:0"><span class="title ellipsis" style="display:block">${esc(e.merchants.join(', '))}</span><span class="meta ellipsis" style="display:block">${esc(e.name)} ····${esc(e.mask)} · ${esc(e.text)}</span></span><b class="mono">${esc(pctText(e.pct))}</b></div>`).join('')}</div></section>`;
+    if (!html) html = `<p class="small muted" style="margin:4px 2px 10px">You haven’t paid at “${esc(raw)}” in the last year.</p>`;
+    const about = m ? nice(m.merchant) : raw;
+    out.innerHTML = `${html}<div id="ai-answer"></div>${askBtn(about, !m && !cs.length)}`;
+    out.querySelectorAll('[data-merchant]').forEach((b) => (b.onclick = () => { picked = b.dataset.merchant; show(); }));
+    document.getElementById('ask-ai').onclick = () => askAI(about);
+  };
+  let timer;
+  input.oninput = () => { picked = null; clearTimeout(timer); timer = setTimeout(show, 80); };
+
+  // The AI ranking (OpenAI), for a store you've never paid at or anything the instant answer gets wrong
+  const askAI = async (purchase) => {
+    const box = document.getElementById('ai-answer');
+    const btn = document.getElementById('ask-ai');
+    if (!box || !purchase) return;
     btn.disabled = true;
-    out.innerHTML = `<section class="card"><div class="rows">${cards.map(() => '<div><span class="skel grow"></span></div>').join('')}</div></section>`;
+    box.innerHTML = `<section class="card"><div class="rows">${cards.map(() => '<div><span class="skel grow"></span></div>').join('')}</div></section>`;
     try {
       const r = await api('/api/cards/rank', { method: 'POST', body: { purchase } });
-      out.innerHTML = `<div class="section-title">${esc(r.category || purchase)}</div>
+      box.innerHTML = `<div class="section-title">AI: ${esc(r.category || purchase)}</div>
         <section class="card"><ol class="rows ranked">
           ${r.ranking.map((c, i) => `<li class="${i === 0 ? 'best' : ''}">
             <span class="rank mono">${i + 1}</span>
-            <span class="grow" style="min-width:0">
-              <span class="acct-name"><span class="ellipsis title">${esc(c.name)}</span><span class="muted mono">····${esc(c.mask)}</span></span>
+            <span class="grow" style="min-width:0">${cardName(c)}
               <span class="small" style="display:block">${esc(c.reason)}</span>
               ${c.caveats ? `<span class="meta" style="display:block">${esc(c.caveats)}</span>` : ''}
             </span>
             <span class="value"><b>${esc(c.value_text)}</b>${c.value_pct ? `<span class="meta">~${esc(String(+c.value_pct.toFixed(2)))}% back</span>` : ''}</span>
           </li>`).join('')}
-        </ol></section>
-        <p class="small muted">From your cards’ looked-up perks${r.updated ? `, checked ${esc(monthName(r.updated))}` : ''}.</p>`;
+        </ol></section>`;
+      btn.remove();
     } catch (err) {
-      out.innerHTML = '';
+      box.innerHTML = '';
+      btn.disabled = false;
       if (err.message !== 'Wrong password') toast(err.message);
-    } finally { btn.disabled = false; }
+    }
+  };
+  // Enter: the instant answer is already showing; with nothing found, ask the AI
+  document.getElementById('ask').onsubmit = (e) => {
+    e.preventDefault();
+    clearTimeout(timer); show();
+    const raw = input.value.trim();
+    if (raw && !out.querySelector('.ranked')) askAI(raw);
+    input.blur();
   };
 
   // Pick which card product an account is (when its name didn't match, or the lookup found the wrong one);
   // a new pick drops the old perks and looks the card up again as that product
-  const wireMatch = () => $app.querySelectorAll('[data-match]').forEach((b) => (b.onclick = () => {
+  $app.querySelectorAll('[data-match]').forEach((b) => (b.onclick = () => {
     const a = cards.find((x) => x.account_id === b.dataset.match);
     openMenu(b, {
       title: `Which card is ${a.name}?`,
@@ -2955,7 +3051,6 @@ async function renderCards() {
       },
     });
   }));
-  wireMatch();
 }
 
 async function renderAccounts() {
