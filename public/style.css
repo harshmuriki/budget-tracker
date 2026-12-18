@@ -1190,3 +1190,29 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .acct-head { display: flex; align-items: center; gap: 12px; }
 .acct-head > span { flex: 1; min-width: 0; }
 .acct-head .link-btn { font-size: 13px; flex: none; }
+
+/* Which card?: each card on one line, opening to its perks */
+.rows > details.card-perks { display: block; padding: 0; }
+details.card-perks > summary, .cheat > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 12px; }
+details.card-perks > summary::-webkit-details-marker, .cheat > summary::-webkit-details-marker { display: none; }
+details.card-perks > summary { padding: 12px 20px; min-height: 56px; }
+details.card-perks .chev { flex: none; color: var(--ink-3); transition: transform 150ms var(--ease); }
+details.card-perks[open] .chev { transform: rotate(180deg); }
+.perks-body { padding: 0 20px 14px; }
+/* the cheat sheet: a category, its best card and rate; open for every card */
+.cheat { border-top: 1px solid var(--line); }
+.cheat:first-child { border-top: 0; }
+.cheat > summary { padding: 10px 20px; min-height: 52px; }
+.cheat > summary .dot { flex: none; }
+.cheat > summary > b { flex: none; min-width: 48px; text-align: right; font-weight: 600; font-size: 16px; }
+.cheat[open] > summary { background: var(--raised); }
+.cheat .ranked { border-top: 1px solid var(--line); }
+/* several stores match what you typed: tap one */
+.chips-row { display: flex; flex-wrap: wrap; gap: 6px; margin: -8px 0 16px; }
+.chips-row .chip { height: 30px; padding: 0 12px; border-radius: 15px; border: 0; background: var(--raised); color: var(--ink-2); font: inherit; font-size: 13px; cursor: pointer; }
+.chips-row .chip.on { background: var(--accent-wash); color: var(--accent-text); }
+#cheat-wrap[hidden] { display: none; }
+/* a transaction's card rewards */
+.tx-rewards { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; padding: 10px 12px; border-radius: 10px; font-size: 13px; line-height: 1.4; background: var(--raised); color: var(--ink-2); }
+.tx-rewards .i { flex: none; width: 16px; height: 16px; margin-top: 1px; }
+.tx-rewards.miss { background: var(--accent-wash); color: var(--ink); }

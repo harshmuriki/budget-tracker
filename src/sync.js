@@ -83,6 +83,8 @@ function txRow(t, itemId, rules, stamp, partner) {
     t.transaction_id, t.account_id, itemId, t.date, t.name, merchant, t.amount,
     settles(partner, t) ? SHARED : categorize({ ...t, merchant }, rules), pfc.primary || null, pfc.detailed || null, t.pending ? 1 : 0,
     t.pending_transaction_id || null, logo, countsInFromMemo(t.name, t.date), stamp,
+    // the card network's merchant category code (beta in Plaid, mostly on card charges): decides which card bonus a charge earns
+    /^\d{4}$/.test(t.merchant_category_code || '') ? t.merchant_category_code : null,
   ];
 }
 
@@ -141,10 +143,11 @@ export async function syncItem(env, item, { maxPages = 3 } = {}) {
     else await saveAccounts(env, item.item_id, (await plaid(env, '/accounts/get', { access_token: item.access_token })).accounts);
 
     // budget_date: a month you picked (or one read from the note earlier) is kept
-    const upsert = `INSERT INTO transactions (id, account_id, item_id, date, name, merchant, amount, category, plaid_category, plaid_detailed, pending, pending_id, logo, budget_date, created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    const upsert = `INSERT INTO transactions (id, account_id, item_id, date, name, merchant, amount, category, plaid_category, plaid_detailed, pending, pending_id, logo, budget_date, created_at, mcc)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET date=excluded.date, name=excluded.name, merchant=excluded.merchant, amount=excluded.amount,
         plaid_category=excluded.plaid_category, plaid_detailed=excluded.plaid_detailed, pending=excluded.pending, logo=excluded.logo,
+        mcc = COALESCE(excluded.mcc, transactions.mcc),
         budget_date = COALESCE(transactions.budget_date, excluded.budget_date),
         category = CASE WHEN transactions.user_category=1 THEN transactions.category ELSE excluded.category END`;
     const stmts = [...added, ...modified].map((t) => db.prepare(upsert).bind(...txRow(t, item.item_id, rules, stamp, partner)));

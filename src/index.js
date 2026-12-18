@@ -7,7 +7,7 @@ import { checkAlerts, sendSummary, sendEmail, isMondayLocal } from './email.js';
 import { vapidKeys, savePushDevice, sendPush, nightlyCheckIn } from './push.js';
 import { CATEGORIES, NON_SPEND, NON_SPEND_SQL, BUDGET_KEYS, CATEGORY_LIMIT_KEYS, BUCKETS, GROUPS } from './categories.js';
 import { CARD_CATALOG, catalogChoices } from './cards.js';
-import { yourCards, rankCards } from './advisor.js';
+import { yourCards, rankCards, cardAnswers, txRewards } from './advisor.js';
 import { refreshPerks } from './research.js';
 import { oidcEnabled, sessionUser, handleAuth } from './oidc.js';
 import { P2P, categorize, isPeerPayment, p2pOf } from './categories.js';
@@ -69,7 +69,7 @@ async function authorized(req, env) {
 const AGENT_ROUTES = new Set([
   'GET /api/overview', 'GET /api/months', 'GET /api/budgets', 'GET /api/recurring', 'PUT /api/recurring/pinned', 'GET /api/accounts', 'GET /api/labels',
   'GET /api/shared', 'GET /api/transactions', 'GET /api/transactions/summary', 'GET /api/transactions/:id/split',
-  'GET /api/transactions/:id/paybacks', 'GET /api/transactions/:id/payback-candidates',
+  'GET /api/transactions/:id/paybacks', 'GET /api/transactions/:id/payback-candidates', 'GET /api/transactions/:id/rewards', 'GET /api/cards',
   'PATCH /api/transactions/:id', 'PUT /api/transactions/:id/split', 'DELETE /api/transactions/:id/split',
   'PUT /api/transactions/:id/label', 'DELETE /api/transactions/:id/label',
   'PUT /api/transactions/:id/payback', 'DELETE /api/transactions/:id/payback',
@@ -577,7 +577,13 @@ route('PATCH', '/api/accounts/:id', async (env, req, url, params) => {
 
 // ---------- Which card? ----------
 // Your cards with their saved perks, and every saved card (to fix a card that didn't match by name)
-route('GET', '/api/cards', async (env) => ({ cards: await yourCards(env.DB), catalog: catalogChoices() }));
+// plus the instant answers: best card per category, merchant-only bonuses and your merchants ranked (no AI call)
+route('GET', '/api/cards', async (env) => {
+  const cards = await yourCards(env.DB);
+  return { cards, catalog: catalogChoices(), ...(await cardAnswers(env, cards)) };
+});
+// What the card you paid with earned on this charge, and the best of your cards for it (null when it doesn't apply)
+route('GET', '/api/transactions/:id/rewards', async (env, req, url, { id }) => ({ rewards: await txRewards(env, id) }));
 route('POST', '/api/cards/rank', async (env, req) => {
   const { purchase } = await req.json();
   try { return await rankCards(env, purchase); } catch (e) { return json({ error: e.message }, 400); }
