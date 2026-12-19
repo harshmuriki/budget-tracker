@@ -22,6 +22,7 @@ Everything runs on free tiers:
 - **Budgets:** Living and Bills limits and expected income, set per month, with your recent averages as a guide.
 - **Activity:** every transaction, with search, category, date range (presets or a custom range) and sorting. A chart sums up what's in view. Every filter is in the URL, so Back and Forward work. Tap a transaction to change its category, optionally for every purchase from that merchant. Pairs show as one row: rent paid through Bilt (the rent charge and the bank payment that clears it the same day) is one charge marked "paid from bank", and a charge refunded in full is struck through and marked "refunded", with the refund folded into it.
 - **Shared with your partner:** mark a charge as shared (50/50 or any split) and only your share counts; add what she paid; her Zelles (and yours to her) settle up on their own. An Overview card shows who owes whom, with the history behind it.
+- **Household:** two people sign in separately and connect their own banks. Share a posted purchase from Activity, choose each person's share, and record payments between you. Your budget counts your share; household history shows explicitly shared details. Activity lists your bank transactions at their full amounts.
 - **Recurring:** subscriptions and bills on a calendar, with the next expected charge.
 - **Accounts:** balances, connection status and a reconnect button.
 - **Which card?:** say what you're buying ("walmart", "Frontier flight to Denver") and get your cards ranked best to worst by the value you'd get back, points or cash, from each card's public benefits, looked up on the web every 30 days (or with **Look up perks**). Uses the OpenAI API.
@@ -34,7 +35,22 @@ Everything runs on free tiers:
 Not built yet.
 
 - **Hide a transaction:** keep a transaction out of spending and budgets without deleting it, e.g. a purchase made for someone else or a one-off that shouldn't skew the averages.
-- **Accounts for two people:** you and your partner each sign in to your own budget (your own banks, categories, budgets and labels), and the things you share (shared charges, who owes whom, shared labels) show up for both of you.
+### Two-person setup
+
+The existing database belongs to the email in `OWNER_EMAIL`. Set this secret before deploying this version if you use Pocket ID or Cloudflare Access, even if you do not yet have a second user. The app will reject email sign-ins until that mapping exists. Password-only single-user installations continue to work.
+
+For a second person, create a separate D1 database and add its binding to the appropriate environment in `wrangler.toml` (use the actual database ID returned by Wrangler):
+
+```toml
+[[d1_databases]]
+binding = "PARTNER_DB"
+database_name = "budget-partner"
+database_id = "<new-database-id>"
+```
+
+Set `PARTNER_EMAIL` to the second person's verified sign-in email and allow both accounts in Pocket ID or the Cloudflare Access policy. The configured owner and partner emails are accepted by the app's Pocket ID allowlist. Set `PARTNER_ALERT_EMAIL` if their email alerts should go to a different address; without it, their email alerts are disabled. Each person can connect their own accounts through Plaid. The app records the assigned owner in each database and refuses a conflicting assignment, including when both bindings point to the same database. Keep the original `DB` binding attached to the original owner's data.
+
+Settings → Household can create a household and invite the configured second email. Invitations appear when that person signs in; the app does not send an invitation email. To share a purchase, open a posted, unsplit spending transaction in Activity and choose **Share with household**. Only the description, category, date, total and shares are shared; the underlying bank record stays private. If the bank transaction is later changed, excluded, refunded, hidden or removed, the household entry is marked inactive and no longer affects either budget or the balance. The payer can remove it and share the updated transaction again. The older partner tracker remains private and separate.
 
 ## How it's built
 
@@ -149,9 +165,10 @@ If you run [Pocket ID](https://pocket-id.org) (or another OpenID Connect provide
    .\scripts\wrangler.ps1 secret put OIDC_CLIENT_SECRET
    .\scripts\wrangler.ps1 secret put SESSION_SECRET       # random, 32+ characters
    .\scripts\wrangler.ps1 secret put ALLOWED_EMAILS       # comma-separated
+   .\scripts\wrangler.ps1 secret put OWNER_EMAIL          # email of the existing database owner
    ```
 
-Once these are set the app shows **Sign in with Pocket ID** and no longer accepts `APP_PASSWORD`. You stay signed in for 30 days per device. Removing an email from `ALLOWED_EMAILS` locks it out right away; changing `SESSION_SECRET` signs everyone out.
+Once these are set the app shows **Sign in with Pocket ID** and no longer accepts `APP_PASSWORD`. You stay signed in for 30 days per device. The configured `OWNER_EMAIL` and `PARTNER_EMAIL` can sign in even if absent from `ALLOWED_EMAILS`; remove a person's database assignment to revoke that access. Changing `SESSION_SECRET` signs everyone out.
 
 ### Email alerts
 

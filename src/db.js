@@ -183,9 +183,9 @@ export async function budgetsFor(db, month) {
   return { limits, since };
 }
 
-let ready = false;
+const ready = new WeakSet();
 export async function ensureSchema(db) {
-  if (ready) return;
+  if (ready.has(db)) return;
   await db.batch(SCHEMA.map((s) => db.prepare(s)));
   for (const m of MIGRATIONS) {
     try { await db.prepare(m).run(); } catch { /* already applied */ }
@@ -253,7 +253,7 @@ export async function ensureSchema(db) {
     await db.prepare(`UPDATE transactions SET category='Bills & Utilities'
       WHERE category='Car' AND user_category=0 AND plaid_detailed='GENERAL_SERVICES_INSURANCE'`).run();
   }
-  ready = true;
+  ready.add(db);
 }
 
 export const DEFAULT_SETTINGS = {

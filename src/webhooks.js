@@ -54,13 +54,21 @@ async function handle(env, item, msg) {
 }
 
 /** POST /api/plaid/webhook (no sign-in: Plaid's signature is the check) */
-export async function plaidWebhook(req, env, ctx) {
+export async function plaidWebhook(req, env, ctx, people = [env]) {
   const body = await req.text();
   if (!(await verified(env, req.headers.get('Plaid-Verification'), body))) return new Response('Unverified', { status: 401 });
   let msg;
   try { msg = JSON.parse(body); } catch { return new Response('Bad body', { status: 400 }); }
-  const item = msg.item_id ? await getItem(env, msg.item_id) : null;
-  if (item) ctx.waitUntil(handle(env, item, msg).catch((e) => console.error('webhook', msg.webhook_type, msg.webhook_code, e)));
+  const matches = [];
+  if (msg.item_id) for (const person of people) {
+    const item = await getItem(person, msg.item_id);
+    if (item) matches.push({ person, item });
+  }
+  // An item must have exactly one owner. Refuse ambiguous mappings.
+  if (matches.length === 1) {
+    const { person, item } = matches[0];
+    ctx.waitUntil(handle(person, item, msg).catch((e) => console.error('webhook', msg.webhook_type, msg.webhook_code, e)));
+  }
   return new Response('{"ok":true}', { headers: { 'Content-Type': 'application/json' } });
 }
 

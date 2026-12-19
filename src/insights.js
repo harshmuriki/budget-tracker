@@ -1,6 +1,7 @@
 import { all, first, localDate, monthOf, addMonths, daysInMonth, budgetsFor, LOGO_SQL, PREFS_JOIN, COUNT_DATE, NOT_REFUNDED, NOT_EXCLUDED, NOT_SPLIT } from './db.js';
 import { NON_SPEND, NON_SPEND_SQL, GROUPS, BUCKETS, allocate } from './categories.js';
 import { partnerOf, sharedBalance } from './shared.js';
+import { householdBudgetAdjustments } from './household-budget.js';
 
 // Spending = card/bank transactions on visible accounts, excluding income and transfers.
 // Spending is dated by COUNT_DATE, so a payment you moved to another month counts there.
@@ -8,21 +9,31 @@ import { partnerOf, sharedBalance } from './shared.js';
 // A split charge counts through its pieces, each in its own category (NOT_REFUNDED leaves the charge out).
 const SPEND_WHERE = `a.hidden=0 AND a.type IN ('credit','depository') AND t.category NOT IN (${NON_SPEND.map(() => '?').join(',')}) AND ${NOT_REFUNDED} AND ${NOT_EXCLUDED}`;
 
-export async function spendByCategory(db, fromDate, toDate) {
+export async function spendByCategory(db, fromDate, toDate, env = null) {
   // the t.date window (a budget month is never more than 2 months from the date) lets the date index do the work
-  return all(db,
+  const rows = await all(db,
     `SELECT t.category, ROUND(SUM(t.amount), 2) AS spent, COUNT(*) AS n
      FROM transactions t JOIN accounts a ON a.account_id=t.account_id
      WHERE ${SPEND_WHERE} AND ${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ? AND t.date >= ? AND t.date <= ?
      GROUP BY t.category ORDER BY spent DESC`,
     ...NON_SPEND, fromDate, toDate, `${addMonths(monthOf(fromDate), -3)}-01`, `${addMonths(monthOf(toDate), 3)}-31`);
+  if (!env) return rows;
+  const adjustments = await householdBudgetAdjustments(env, fromDate, toDate);
+  const byCategory = new Map(rows.map(row => [row.category, row]));
+  for (const adjustment of adjustments) {
+    const row = byCategory.get(adjustment.category) || { category: adjustment.category, spent: 0, n: 0 };
+    row.spent = Math.round((row.spent + adjustment.amountCents / 100) * 100) / 100;
+    byCategory.set(row.category, row);
+  }
+  return [...byCategory.values()].sort((a, b) => b.spent - a.spent);
 }
 
 // The Living budget's categories: the Overview's trend follows day-to-day spending, not bills
 const LIVING_CATS = GROUPS.filter((g) => g.bucket === 'Living').flatMap((g) => g.cats);
 
 /** Running total of Living spending through the month, one value per day */
-async function dailyLiving(db, month) {
+async function dailyLiving(env, month) {
+  const db = env.DB;
   const rows = await all(db,
     `SELECT ${COUNT_DATE} AS date, SUM(t.amount) AS spent FROM transactions t JOIN accounts a ON a.account_id=t.account_id
      WHERE ${SPEND_WHERE} AND t.category IN (${LIVING_CATS.map(() => '?').join(',')})
@@ -30,6 +41,9 @@ async function dailyLiving(db, month) {
     ...NON_SPEND, ...LIVING_CATS, `${month}-01`, `${month}-31`);
   const days = new Array(daysInMonth(month)).fill(0);
   for (const r of rows) days[Number(r.date.slice(8)) - 1] = r.spent;
+  for (const adjustment of await householdBudgetAdjustments(env, `${month}-01`, `${month}-31`)) {
+    if (LIVING_CATS.includes(adjustment.category)) days[Number(adjustment.date.slice(8)) - 1] += adjustment.amountCents / 100;
+  }
   let run = 0;
   return days.map((d) => Math.round((run += d) * 100) / 100);
 }
@@ -58,11 +72,11 @@ export async function overview(env, month) {
   const dayNum = isCurrent ? Number(today.slice(8)) : daysInMonth(month);
 
   const [byCat, budgets, prevToDate, cumulative, prevCumulative, merchants, nw, items, partner] = await Promise.all([
-    spendByCategory(db, `${month}-01`, `${month}-31`),
+    spendByCategory(db, `${month}-01`, `${month}-31`, env),
     budgetsFor(db, month),
-    spendByCategory(db, `${prev}-01`, `${prev}-${String(Math.min(dayNum, daysInMonth(prev))).padStart(2, '0')}`),
-    dailyLiving(db, month),
-    dailyLiving(db, prev),
+    spendByCategory(db, `${prev}-01`, `${prev}-${String(Math.min(dayNum, daysInMonth(prev))).padStart(2, '0')}`, env),
+    dailyLiving(env, month),
+    dailyLiving(env, prev),
     all(db, `SELECT t.merchant, ROUND(SUM(t.amount), 2) AS spent, COUNT(*) AS n, MAX(${LOGO_SQL}) AS logo, MAX(p.tile_color) AS tile_color, MAX(p.icon_url) AS icon, MAX(t.category) AS category
              FROM transactions t JOIN accounts a ON a.account_id=t.account_id ${PREFS_JOIN}
              WHERE ${SPEND_WHERE} AND ${COUNT_DATE} >= ? AND ${COUNT_DATE} <= ?
@@ -159,7 +173,14 @@ export async function monthlyTotals(env) {
     `SELECT substr(${COUNT_DATE}, 1, 7) AS month, ROUND(SUM(t.amount), 2) AS spent
      FROM transactions t JOIN accounts a ON a.account_id=t.account_id
      WHERE ${SPEND_WHERE} GROUP BY month ORDER BY month`, ...NON_SPEND);
-  return { months: rows, thisMonth: monthOf(localDate(env)) };
+  const byMonth = new Map(rows.map(row => [row.month, row]));
+  for (const adjustment of await householdBudgetAdjustments(env, '0000-01-01', '9999-12-31')) {
+    const month = adjustment.date.slice(0, 7);
+    const row = byMonth.get(month) || { month, spent: 0 };
+    row.spent = round(row.spent + adjustment.amountCents / 100);
+    byMonth.set(month, row);
+  }
+  return { months: [...byMonth.values()].sort((a, b) => a.month.localeCompare(b.month)), thisMonth: monthOf(localDate(env)) };
 }
 
 // Average monthly spend per category over the last 3 full months, to help set budgets.
@@ -168,15 +189,17 @@ export async function categoryAverages(env, month) {
   const thisMonth = month || monthOf(localDate(env));
   const from = `${addMonths(thisMonth, -3)}-01`;
   const to = `${addMonths(thisMonth, -1)}-31`;
-  const [rows, n] = await Promise.all([spendByCategory(env.DB, from, to), monthsWithData(env.DB, addMonths(thisMonth, -3), addMonths(thisMonth, -1))]);
+  const [rows, n] = await Promise.all([spendByCategory(env.DB, from, to, env), monthsWithData(env.DB, addMonths(thisMonth, -3), addMonths(thisMonth, -1), env)]);
   return Object.fromEntries(rows.map((r) => [r.category, round(r.spent / n)]));
 }
 
 // How many months from..to (YYYY-MM) come after the first transaction, at least 1, so an average
 // over a window that starts before there was any history isn't spread over the empty months
-async function monthsWithData(db, from, to) {
+async function monthsWithData(db, from, to, env = null) {
   const r = await first(db, 'SELECT MIN(date) AS d FROM transactions');
-  const start = r?.d ? monthOf(r.d) : to;
+  const shared = env ? await householdBudgetAdjustments(env, `${from}-01`, `${to}-31`) : [];
+  const dates = [r?.d, ...shared.map(entry => entry.date)].filter(Boolean).sort();
+  const start = dates.length ? monthOf(dates[0]) : to;
   let n = 0;
   for (let m = from; m <= to; m = addMonths(m, 1)) if (m >= start) n++;
   return Math.max(1, n);

@@ -1,9 +1,11 @@
 {
   "name": "budget",
   "private": true,
+  "type": "module",
   "version": "1.0.0",
   "scripts": {
     "dev": "wrangler dev",
+    "test": "node --test test/isolation.test.mjs tests/household.test.mjs tests/household-budget.test.mjs",
     "deploy": "wrangler deploy",
     "db:create": "wrangler d1 create budget"
   },

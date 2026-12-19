@@ -16,6 +16,11 @@ database_id = "847f7bbb-04ff-4855-b9ed-1e3bdcf93443"
 # Local development keeps its own copy under this id (wrangler dev and --local use it)
 preview_database_id = "00000000-0000-0000-0000-000000000000"
 
+[[d1_databases]]
+binding = "PARTNER_DB"
+database_name = "budget-partner"
+database_id = "b10742ce-1874-477d-a133-5c9d2cff794a"
+
 [vars]
 PLAID_ENV = "production"      # sandbox | production
 TIMEZONE = "America/New_York"

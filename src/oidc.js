@@ -113,7 +113,10 @@ async function verifyIdToken(env, doc, token, nonce) {
   return claims;
 }
 
-const allowedEmails = (env) => (env.ALLOWED_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
+// Personal database assignments are also allowed to authenticate. The API
+// separately requires an explicit database mapping for every email.
+const allowedEmails = (env) => [env.ALLOWED_EMAILS || '', env.OWNER_EMAIL || '', env.PARTNER_EMAIL || '']
+  .flatMap((value) => value.split(',')).map((e) => e.trim().toLowerCase()).filter(Boolean);
 
 /** The signed-in email from the session cookie, or null. */
 export async function sessionUser(req, env) {

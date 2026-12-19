@@ -81,7 +81,7 @@ export async function checkAlerts(env, added) {
     const month = monthOf(localDate(env));
     // the budgets in effect this month (a month can have its own)
     const budgets = Object.entries((await budgetsFor(db, month)).limits).filter(([k]) => k.startsWith('bucket:')).map(([category, monthly_limit]) => ({ category, monthly_limit }));
-    const byCat = await spendByCategory(db, `${month}-01`, `${month}-31`);
+    const byCat = await spendByCategory(db, `${month}-01`, `${month}-31`, env);
     // spent per budget key: 'bucket:Bills', 'bucket:Living'
     const spent = {};
     for (const b of budgetModel(byCat).buckets) spent[`bucket:${b.key}`] = b.spent;
@@ -166,7 +166,7 @@ export async function sendSummary(env, kind) {
   if (await alreadySent(db, key)) return { sent: false };
 
   const ov = await overview(env, monthOf(today));
-  const period = await spendByCategory(db, start, end);
+  const period = await spendByCategory(db, start, end, env);
   const periodTotal = period.reduce((s, r) => s + r.spent, 0);
   const txs = await all(db,
     `SELECT t.merchant, t.amount, t.date FROM transactions t JOIN accounts a ON a.account_id=t.account_id

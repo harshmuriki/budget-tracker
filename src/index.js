@@ -15,6 +15,9 @@ import { paybackStatements } from './sync.js';
 import { listLabels, saveLabel, deleteLabel, setTxLabel, followLabels } from './labels.js';
 import { savePartner, sharedView, addEntry, updateEntry, deleteEntry, sharedCategoryError } from './shared.js';
 import { planSplit, enteredFrom, splitParent, splitStatements, unsplitStatements, checkSplittable, isRest, pieceNo } from './split.js';
+import { personalEnvironment, personalEnvironments, assertDatabaseOwner } from './tenancy.js';
+import { createHousehold, inviteMember, acceptInvitation, deleteExpense, createSettlement, deleteSettlement } from './household.js';
+import { shareTransaction, householdViewForEnv } from './household-budget.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
@@ -46,21 +49,25 @@ async function accessUser(req, env) {
     if (!key) return null;
     const ok = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64u(s), new TextEncoder().encode(`${h}.${p}`));
     const aud = [].concat(claims.aud || []);
-    if (!ok || !aud.includes(env.ACCESS_AUD) || claims.iss !== `https://${env.ACCESS_TEAM_DOMAIN}` || claims.exp * 1000 < Date.now()) return null;
-    return claims.email || claims.sub || 'access';
+    if (!ok || !aud.includes(env.ACCESS_AUD) || claims.iss !== `https://${env.ACCESS_TEAM_DOMAIN}` || !(claims.exp * 1000 > Date.now())) return null;
+    return typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : null;
   } catch { return null; }
 }
 
 // Who may call the API: a Cloudflare Access pass, else a Pocket ID session, else APP_PASSWORD.
 // Once Pocket ID is set up the password no longer opens the app.
-async function authorized(req, env) {
-  if (await accessUser(req, env)) return true;
-  if (oidcEnabled(env)) return Boolean(await sessionUser(req, env));
+async function identityFor(req, env) {
+  const access = await accessUser(req, env);
+  if (access) return { email: access };
+  if (oidcEnabled(env)) {
+    const email = await sessionUser(req, env);
+    return email ? { email } : null;
+  }
   const expected = env.APP_PASSWORD || '';
   const got = (req.headers.get('Authorization') || '').replace(/^Bearer /, '');
-  if (!expected || got.length !== expected.length) return false;
+  if (!expected || got.length !== expected.length) return null;
   const enc = new TextEncoder();
-  return crypto.subtle.timingSafeEqual(enc.encode(got), enc.encode(expected));
+  return crypto.subtle.timingSafeEqual(enc.encode(got), enc.encode(expected)) ? { legacyOwner: true } : null;
 }
 
 // The agent token (AGENT_TOKEN, a bearer) lets Claude Code use the API even with Pocket ID on, but only for these
@@ -638,7 +645,13 @@ route('POST', '/api/items/:id/sync', async (env, req, url, params) => {
 route('POST', '/api/link-token', async (env, req, url) => {
   // select: a reconnect you started yourself, which also lets you pick the accounts to share (a new card number)
   const { kind = 'banking', item_id, select } = await req.json().catch(() => ({}));
-  const body = { client_name: 'Budget', user: { client_user_id: 'owner' }, country_codes: ['US'], language: 'en' };
+  // Keep the original Plaid user identifier for the existing owner's connections.
+  let clientUserId = 'owner';
+  if (env.USER_EMAIL && env.USER_EMAIL !== String(env.OWNER_EMAIL || '').trim().toLowerCase()) {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(env.USER_EMAIL));
+    clientUserId = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  const body = { client_name: 'Budget', user: { client_user_id: clientUserId }, country_codes: ['US'], language: 'en' };
   if (webhookUrl(url.origin)) body.webhook = webhookUrl(url.origin);
   if (item_id) {
     const item = await getItem(env, item_id); // update mode: fix a broken connection, or allow more data
@@ -707,6 +720,32 @@ route('PUT', '/api/settings', async (env, req) => {
 });
 
 // ---------- Shared expenses with your partner ----------
+// Household membership is separate from the original single-user partner tracker.
+// A household requires a verified identity; the password and agent token identify
+// only the legacy owner and cannot establish that identity.
+const householdIdentity = (env) => {
+  if (!env.USER_EMAIL || !env.VERIFIED_USER) throw Object.assign(new Error('Households require an email-based sign-in and OWNER_EMAIL configuration'), { status: 403 });
+  return env.USER_EMAIL;
+};
+route('GET', '/api/household', async (env) => {
+  const email = householdIdentity(env);
+  return { ...(await householdViewForEnv(env)), me: email };
+});
+route('POST', '/api/household', async (env, req) => createHousehold(env.HOUSEHOLD_DB, householdIdentity(env), await req.json()));
+route('POST', '/api/household/invitations', async (env, req) => {
+  const body = await req.json();
+  const available = [env.OWNER_EMAIL, env.PARTNER_EMAIL].filter(Boolean).map((s) => s.trim().toLowerCase());
+  if (!available.includes(String(body.email || '').trim().toLowerCase())) return json({ error: 'This email does not have a personal database configured' }, 400);
+  return inviteMember(env.HOUSEHOLD_DB, householdIdentity(env), body);
+});
+route('POST', '/api/household/invitations/:id/accept', (env, req, url, { id }) => acceptInvitation(env.HOUSEHOLD_DB, householdIdentity(env), id));
+route('POST', '/api/household/expenses', async (env, req) => {
+  householdIdentity(env);
+  return shareTransaction(env, await req.json());
+});
+route('DELETE', '/api/household/expenses/:id', (env, req, url, { id }) => deleteExpense(env.HOUSEHOLD_DB, householdIdentity(env), id));
+route('POST', '/api/household/settlements', async (env, req) => createSettlement(env.HOUSEHOLD_DB, householdIdentity(env), await req.json()));
+route('DELETE', '/api/household/settlements/:id', (env, req, url, { id }) => deleteSettlement(env.HOUSEHOLD_DB, householdIdentity(env), id));
 // The balance (positive = she owes you) and the latest 100 things that moved it; "she paid" entries:
 // { amount (what she paid), note, category, date, pct (your share, default 50) }
 route('GET', '/api/shared', (env) => sharedView(env.DB));
@@ -763,18 +802,33 @@ export default {
     const url = new URL(req.url);
     if (url.pathname.startsWith('/auth/')) return handleAuth(req, env, url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
-    await ensureSchema(env.DB);
-
     if (url.pathname === '/api/ping') return json({ ok: true, plaidEnv: env.PLAID_ENV });
     if (url.pathname.startsWith('/api/logo/')) return merchantLogo(url, req);
-    if (url.pathname === '/api/plaid/webhook' && req.method === 'POST') return plaidWebhook(req, env, ctx);
+    if (url.pathname === '/api/plaid/webhook' && req.method === 'POST') {
+      try {
+        const people = personalEnvironments(env);
+        for (const person of people) { await assertDatabaseOwner(person); await ensureSchema(person.DB); }
+        return plaidWebhook(req, env, ctx, people);
+      } catch (err) { console.error(err); return json({ error: 'Personal database configuration is invalid' }, 503); }
+    }
     // the session is a cookie, so refuse changes sent from another site's page
     const origin = req.headers.get('Origin');
     if (!['GET', 'HEAD'].includes(req.method) && origin && origin !== url.origin) return json({ error: 'Cross-site request refused' }, 403);
     const agent = await agentToken(req, env);
-    if (!agent && !(await authorized(req, env))) {
+    const identity = agent ? { legacyOwner: true } : await identityFor(req, env);
+    if (!identity) {
       return oidcEnabled(env) ? json({ error: 'Sign in', login: 'oidc' }, 401) : json({ error: 'Wrong password', login: 'password' }, 401);
     }
+    try {
+      const people = personalEnvironments(env);
+      const selected = personalEnvironment(env, identity.email, identity.legacyOwner);
+      if (!selected) return json({ error: 'No personal database is configured for this account' }, 403);
+      await assertDatabaseOwner(people[0]);
+      env = selected;
+      env.VERIFIED_USER = Boolean(identity.email);
+      if (env.USER_EMAIL !== people[0].USER_EMAIL) await assertDatabaseOwner(env);
+      await ensureSchema(env.DB);
+    } catch (err) { console.error(err); return json({ error: 'Personal database configuration is invalid' }, 503); }
 
     // a body that isn't a JSON object is the caller's mistake (400), not a server error
     const readJson = req.json.bind(req);
@@ -801,6 +855,9 @@ export default {
 
   async scheduled(event, env, ctx) {
     ctx.waitUntil((async () => {
+      for (const person of personalEnvironments(env)) {
+      env = person;
+      await assertDatabaseOwner(env);
       await ensureSchema(env.DB);
       // the hourly run syncs every other hour (as the old 2-hour cron did; 13:00 has its own run) and checks
       // whether it's time for the nightly check-in on your phone
@@ -817,6 +874,7 @@ export default {
         if (s.weeklySummary === '1' && isMondayLocal(env)) await sendSummary(env, 'weekly').catch((e) => console.error('weekly', e));
         // Card perks: look up any card not checked in the last 30 days (new cards get their first lookup here too)
         if (env.OPENAI_API_KEY) await refreshPerks(env, { onlyStale: true }).catch((e) => console.error('card perks', e));
+      }
       }
     })());
   },

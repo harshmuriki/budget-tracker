@@ -78,6 +78,10 @@ const catColor = (c) => customCatColors?.[c] || CAT_COLORS[c] || '#8d8d8d';
 // Your partner for shared expenses (Settings → Shared with partner): { name, since, zelleNames }, false when
 // you don't track one, null until loaded. Her share of a charge is a split piece in the category Shared.
 let partner = null;
+let householdInfo = null;
+const loadHousehold = async () => {
+  householdInfo = await api('/api/household').catch(() => false);
+};
 const loadPartner = async () => {
   const { settings } = await api('/api/settings');
   partner = settings.partnerName ? { name: settings.partnerName, since: settings.partnerSince, zelleNames: settings.partnerZelleNames || '' } : false;
@@ -965,7 +969,7 @@ async function renderOverview() {
         </section>
 
         ${ov.topMerchants.length ? `<section class="card tint-pink">
-          <div class="card-head"><h2>Top merchants</h2></div>
+          <div class="card-head"><h2>${householdInfo?.household ? 'Your bank purchases by merchant' : 'Top merchants'}</h2></div>
           <div class="rows">${ov.topMerchants.map((m) => `
             <a href="/activity?merchant=${encodeURIComponent(m.merchant)}">${tile(m)}<span class="grow ellipsis">${esc(nice(m.merchant))}
               <span class="meta" style="display:block">${m.n} purchase${m.n > 1 ? 's' : ''}</span></span><span class="amount">${fmt(m.spent)}</span></a>`).join('')}</div>
@@ -1350,6 +1354,7 @@ async function renderActivity(params) {
       </div>
     </div>
     ${lab ? '<section class="card card-pad label-sum fade-in" id="labelsum" aria-live="polite"></section>' : ''}
+    ${householdInfo?.household ? '<p class="meta">Activity shows your bank transactions and their full amounts. Your budget includes your household shares; see Household for shared purchases.</p>' : ''}
     <section class="card act-sum tint-accent fade-in" id="summary" aria-live="polite"></section>
     <div id="list" class="fade-in"></div><div id="more" style="margin-top:16px"></div>
     <div class="sticky-save bulk-bar" id="bulkbar" hidden>
@@ -2002,6 +2007,7 @@ function editTx(t, cats, done) {
     <div class="meta" style="margin:8px 0 16px">For a payment that belongs to another month, like a roommate's share of next month's rent</div>
     ${canSplit(t) ? `<div style="display:flex;gap:8px;margin-bottom:20px">${partner ? `<button type="button" class="btn secondary" id="share-btn" style="flex:1">Shared with ${esc(partner.name)}</button>` : ''}
       <button type="button" class="btn secondary" id="split-btn" style="flex:1">Split…</button></div>` : ''}`}
+    ${householdInfo?.members?.length === 2 && t.amount > 0 && !t.pending && !t.shared_entry && !t.payback_of && !t.refunded_on && !['Income', 'Transfer', SHARED].includes(t.category) ? `<button type="button" class="btn secondary full" id="household-share" style="margin-bottom:20px">${householdInfo.expenses.some((e) => e.sourceTransactionId === t.id) ? 'View household expense' : 'Share with household'}</button>` : ''}
     ${'label_id' in t && !t.payback_of ? '<div id="tx-labels"></div>' : ''}
     ${canPin ? `<button type="button" class="btn secondary full" id="pin-rec" style="margin-bottom:20px">Show ${esc(name)} on Recurring</button>` : ''}
     ${t.merchant ? `<div class="sheet-label" style="margin-top:0">Icon for ${esc(name)}</div>
@@ -2057,6 +2063,10 @@ function editTx(t, cats, done) {
   s.querySelector('#always')?.addEventListener('change', () => (alwaysTouched = true));
   s.querySelector('#cancel').onclick = closeSheet;
   s.querySelector('#split-btn')?.addEventListener('click', () => splitEditor(t, [], cats, done));
+  s.querySelector('#household-share')?.addEventListener('click', () => {
+    if (householdInfo.expenses.some((e) => e.sourceTransactionId === t.id)) { closeSheet(); history.pushState(null, '', '/household'); route(); }
+    else openHouseholdShare(t, done);
+  });
   // Shared with your partner: half of it becomes her piece (Shared) right away; the split sheet then lets you change it
   s.querySelector('#share-btn')?.addEventListener('click', async () => {
     try {
@@ -3456,6 +3466,7 @@ async function renderSettings() {
   $app.innerHTML = `${pageHead('Settings')}
     <section class="card"><div class="rows">
       <a class="row" href="/accounts">${icon('accounts', 'lead')}<span class="grow">Accounts<span class="meta" style="display:block">Cards, balances and bank connections</span></span>${icon('right')}</a>
+      <a class="row" href="/household">${icon('overview', 'lead')}<span class="grow">Household<span class="meta" style="display:block">Connect separate personal accounts</span></span>${icon('right')}</a>
     </div></section>
     <div class="section-title">Phone notifications</div>
     <section class="card"><div class="rows">
@@ -3525,8 +3536,82 @@ async function renderSettings() {
   document.getElementById('logout').onclick = async () => {
     await fetch('/auth/logout', { method: 'POST' }).catch(() => {}); // ends a Pocket ID session; a no-op otherwise
     try { sessionStorage.setItem('signed-out', '1'); } catch { /* no storage */ }
+    partner = null; householdInfo = null; customCatColors = null;
     store.set('pw', null); route();
   };
+}
+
+function openHouseholdShare(t, done) {
+  const info = householdInfo;
+  const other = info.members.find((m) => m.email !== info.me)?.email;
+  if (!other) return toast('Invite a household member first');
+  const total = Math.round(t.amount * 100);
+  const s = openSheet(`<div class="sheet-head"><div class="grow"><div class="title">Share with household</div><div class="meta">${esc(nice(t.merchant || t.name))} · ${esc(fmt(t.amount))}</div></div></div>
+    <label><span class="sheet-label">Shared description</span><input id="household-description" maxlength="100" value="${esc(nice(t.merchant || t.name))}"></label>
+    <label><span class="sheet-label">Your share, %</span><input id="household-pct" type="number" min="0" max="100" step="0.01" value="50"></label>
+    <p class="meta">The description, date, category, total, and split will be visible to your household.</p>
+    <div style="display:flex;gap:8px"><button class="btn secondary" id="household-cancel" style="flex:1">Cancel</button><button class="btn" id="household-save" style="flex:2">Share</button></div>`);
+  s.querySelector('#household-cancel').onclick = closeSheet;
+  s.querySelector('#household-save').onclick = async () => {
+    const pct = Number(s.querySelector('#household-pct').value);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) return toast('Enter a share between 0 and 100%');
+    const mine = Math.round(total * pct / 100);
+    try {
+      await api('/api/household/expenses', { method: 'POST', body: { sourceTransactionId: t.id, description: s.querySelector('#household-description').value,
+        shares: [{ email: info.me, amountCents: mine }, { email: other, amountCents: total - mine }] } });
+      await loadHousehold(); closeSheet(); toast('Shared with household'); done();
+    } catch (e) { toast(e.message); }
+  };
+}
+
+// A household joins two separately authenticated personal budgets.
+async function renderHousehold() {
+  renderNav('settings');
+  const data = await api('/api/household');
+  householdInfo = data;
+  const household = data.household;
+  $app.innerHTML = `${pageHead('Household', { back: ['Settings', '/settings'] })}
+    <section class="card card-pad">
+      <p class="small sec">Each person signs in separately and connects their own banks. Personal transactions stay private.</p>
+      ${household ? `<div class="title">${esc(household.name)}</div>
+        <p class="small sec">${data.members.map((m) => esc(m.email)).join('<br>')}</p>
+        ${data.pendingInvitations.map((i) => `<p class="meta">Invitation pending for ${esc(i.email)}</p>`).join('')}
+        ${data.members.length < 2 ? `<label><span class="sheet-label">Invite by email</span><input id="household-email" type="email" autocomplete="email" placeholder="partner@example.com"></label><div class="meta" style="margin-top:4px">They can accept here after signing in. No email is sent.</div><button class="btn" id="household-invite" style="margin-top:12px">Invite</button>` : ''}`
+        : `${data.invitations.map((i) => `<div class="payback-row"><span class="grow">${esc(i.invitedBy)} invited you to ${esc(i.householdName)}</span><button class="btn" data-accept="${esc(i.id)}">Join</button></div>`).join('')}
+        <label><span class="sheet-label">Household name</span><input id="household-name" maxlength="80" placeholder="Our household"></label><button class="btn" id="household-create" style="margin-top:12px">Create household</button>`}
+    </section>
+    ${household && data.members.length === 2 ? `<section class="card card-pad" style="margin-top:16px"><div class="title">${esc(owesLine(data.members.find((m) => m.email !== data.me).email, data.balanceCents / 100))}</div>
+      <p class="meta">Share a posted purchase from Activity. Record payments made outside the app here.</p>
+      <button class="btn secondary" id="household-settle">Record a payment</button></section>
+      <div class="section-title">Shared expenses</div><section class="card"><div class="rows">${data.expenses.length ? data.expenses.map((e) => `<div><span class="grow"><span class="title">${esc(e.description)}</span><span class="meta" style="display:block">${esc(shortDay(e.date))} · ${esc(e.payer)} paid ${esc(fmt(e.amountCents / 100))} · your share ${esc(fmt((e.shares.find((share) => share.email === data.me)?.amountCents || 0) / 100))}${e.active ? '' : ' · transaction changed or unavailable'}</span></span>${e.payer === data.me ? `<button class="btn danger" data-remove-expense="${esc(e.id)}">Remove</button>` : ''}</div>`).join('') : '<div class="card-foot">No shared expenses yet.</div>'}</div></section>
+      <div class="section-title">Payments</div><section class="card"><div class="rows">${data.settlements.length ? data.settlements.map((e) => `<div><span class="grow">${esc(e.payer)} paid ${esc(e.recipient)} ${esc(fmt(e.amountCents / 100))}<span class="meta" style="display:block">${esc(shortDay(e.date))}</span></span>${e.payer === data.me ? `<button class="btn danger" data-remove-settlement="${esc(e.id)}">Remove</button>` : ''}</div>`).join('') : '<div class="card-foot">No payments recorded.</div>'}</div></section>` : ''}`;
+  document.getElementById('household-create')?.addEventListener('click', async () => {
+    try { await api('/api/household', { method: 'POST', body: { name: document.getElementById('household-name').value } }); toast('Household created'); await renderHousehold(); }
+    catch (e) { toast(e.message); }
+  });
+  document.getElementById('household-invite')?.addEventListener('click', async () => {
+    try { await api('/api/household/invitations', { method: 'POST', body: { email: document.getElementById('household-email').value } }); toast('Invitation created'); await renderHousehold(); }
+    catch (e) { toast(e.message); }
+  });
+  $app.querySelectorAll('[data-accept]').forEach((button) => button.addEventListener('click', async () => {
+    try { await api(`/api/household/invitations/${encodeURIComponent(button.dataset.accept)}/accept`, { method: 'POST' }); toast('Joined household'); await renderHousehold(); }
+    catch (e) { toast(e.message); }
+  }));
+  $app.querySelectorAll('[data-remove-expense], [data-remove-settlement]').forEach((button) => button.addEventListener('click', async () => {
+    if (!confirm('Remove this household record?')) return;
+    const expense = button.dataset.removeExpense;
+    try { await api(`/api/household/${expense ? 'expenses' : 'settlements'}/${encodeURIComponent(expense || button.dataset.removeSettlement)}`, { method: 'DELETE' }); toast('Removed'); await renderHousehold(); }
+    catch (e) { toast(e.message); }
+  }));
+  document.getElementById('household-settle')?.addEventListener('click', () => {
+    const other = data.members.find((m) => m.email !== data.me).email;
+    const s = openSheet(`<div class="sheet-head"><div class="title">Record a payment to ${esc(other)}</div></div><p class="meta">Record a payment you already made outside the app.</p><label><span class="sheet-label">Amount</span><input id="settle-amount" inputmode="decimal" placeholder="0.00"></label><label><span class="sheet-label">Date</span><input id="settle-date" type="date" value="${todayStr()}"></label><button class="btn full" id="settle-save" style="margin-top:16px">Record payment</button>`);
+    s.querySelector('#settle-save').onclick = async () => {
+      const amountCents = Math.round(Number(s.querySelector('#settle-amount').value) * 100);
+      try { await api('/api/household/settlements', { method: 'POST', body: { recipient: other, amountCents, date: s.querySelector('#settle-date').value } }); closeSheet(); toast('Payment recorded'); await renderHousehold(); }
+      catch (e) { toast(e.message); }
+    };
+  });
 }
 
 // ================= router =================
@@ -3549,6 +3634,7 @@ async function route() {
   try {
     if (!customCatColors) await loadCatColors().catch(() => { customCatColors = {}; });
     if (partner === null) await loadPartner().catch(() => { partner = false; });
+    if (householdInfo === null) await loadHousehold();
     if (path === '/activity') await renderActivity(params);
     else if (path === '/budgets') await renderBudgets();
     else if (path === '/recurring') await renderRecurring();
@@ -3556,6 +3642,7 @@ async function route() {
     else if (path === '/cards') await renderCards();
     else if (path === '/investments') await renderInvestments();
     else if (path === '/settings') await renderSettings();
+    else if (path === '/household') await renderHousehold();
     else if (path === '/shared') await renderShared();
     else await renderOverview();
     window.scrollTo(0, 0);

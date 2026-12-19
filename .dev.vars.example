@@ -17,3 +17,7 @@ APP_PASSWORD=choose-a-long-password
 # OIDC_CLIENT_SECRET=
 # SESSION_SECRET=generate-with-openssl-rand-base64-32
 # ALLOWED_EMAILS=you@example.com
+# OWNER_EMAIL=you@example.com
+# PARTNER_EMAIL=partner@example.com
+# PARTNER_ALERT_EMAIL=partner@example.com
+# A second person also needs a separate PARTNER_DB D1 binding in wrangler.toml.
